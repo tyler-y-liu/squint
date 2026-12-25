@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Browser } from "playwright-core";
 import { controls, open, perform } from "./browser.ts";
 import { ask } from "./model.ts";
-import { REFERENCE } from "./sizes.ts";
+import { plan } from "./sizes.ts";
 import type { Act, Stop, Walk } from "./types.ts";
 
 const SYSTEM = `You walk through a website on a phone so that its screens can later be photographed at other sizes.
@@ -17,17 +17,18 @@ const SCHEMA = {
   properties: {
     screen: { type: "string", description: "Short name of the current screen, in Chinese" },
     fresh: { type: "boolean", description: "True if this screen looks different from every screen captured so far" },
+    turn: { type: "boolean", description: "True only if the page does nothing but ask the user to turn the device sideways" },
     do: { enum: ["click", "fill", "goto", "done"] },
     index: { type: "integer", description: "Control number, for click and fill" },
     text: { type: "string", description: "Text for fill, or a path starting with / for goto" },
   },
-  required: ["screen", "fresh", "do"],
+  required: ["screen", "fresh", "turn", "do"],
 };
-type Reply = { screen: string; fresh: boolean; do: "click" | "fill" | "goto" | "done"; index?: number; text?: string };
+type Reply = { screen: string; fresh: boolean; turn: boolean; do: "click" | "fill" | "goto" | "done"; index?: number; text?: string };
 
-export async function explore(browser: Browser, site: string, url: string, steps: number, dir: string): Promise<Walk> {
+export async function explore(browser: Browser, site: string, url: string, steps: number, dir: string, sideways = false): Promise<Walk> {
   mkdirSync(dir, { recursive: true });
-  const { ctx, page } = await open(browser, REFERENCE, url);
+  const { ctx, page } = await open(browser, plan(sideways).ref, url);
   const stops: Stop[] = [];
   const history: string[] = [];
   let note = "";
@@ -45,6 +46,7 @@ export async function explore(browser: Browser, site: string, url: string, steps
           "Controls:", ...list.map((c) => `${c.index}. ${c.tag} "${c.name}"${c.inView ? "" : " (off screen, will be scrolled to)"}`),
         ].filter(Boolean).join("\n") }],
       });
+      if (r.turn && !sideways) return await explore(browser, site, url, steps, dir, true);
       const c = r.index === undefined ? undefined : list.find((x) => x.index === r.index);
       let act: Act | null = null;
       if (r.do === "goto" && r.text?.startsWith("/")) act = { do: "goto", path: r.text };
@@ -63,5 +65,5 @@ export async function explore(browser: Browser, site: string, url: string, steps
       }
     }
   } finally { await ctx.close(); }
-  return { site, url, stops };
+  return { site, url, sideways, stops };
 }

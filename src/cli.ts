@@ -11,7 +11,7 @@ import { usage } from "./model.ts";
 import { pool } from "./pool.ts";
 import { render } from "./report.ts";
 import { replay } from "./replay.ts";
-import { REFERENCE, TARGETS } from "./sizes.ts";
+import { plan } from "./sizes.ts";
 import type { Finding, Walk } from "./types.ts";
 
 export type SiteRun = {
@@ -43,19 +43,21 @@ async function run(site: string, url: string, out: string) {
     writeFileSync(join(dir, "walk.json"), JSON.stringify(walk, null, 1));
     say(`walked ${walk.stops.filter((s) => s.capture).length} screens: ${walk.stops.filter((s) => s.capture).map((s) => s.screen).join(" / ")}`);
 
-    const replays = await pool([REFERENCE, ...TARGETS], 3, async (size) => ({ size, ...(await replay(browser, walk, size, dir)) }),
+    const { ref, targets } = plan(walk.sideways);
+    if (walk.sideways) gap("产品要求横着用，所以只看横屏尺寸");
+    const replays = await pool([ref, ...targets], 3, async (size) => ({ size, ...(await replay(browser, walk, size, dir)) }),
       (s, e) => gap(`${s.name} 尺寸没走成：${e}`));
     for (const r of replays) if (r.stoppedAt) gap(`${r.size.name} 尺寸走到一半断了（${r.stoppedAt}）`);
-    const refs = replays.find((r) => r.size.name === "ref")?.shots ?? [];
-    const shots = replays.filter((r) => r.size.name !== "ref").flatMap((r) => r.shots);
+    const refs = replays.find((r) => r.size === ref)?.shots ?? [];
+    const shots = replays.filter((r) => r.size !== ref).flatMap((r) => r.shots);
     for (const s of shots) if (s.skippedTiles) gap(`${s.size}「${s.screen}」太长，后面 ${s.skippedTiles} 屏没看`);
     const refOf = (stop: number) => refs.find((r) => r.stop === stop);
-    say(`photographed ${shots.length} screens at ${TARGETS.length} sizes`);
+    say(`photographed ${shots.length} screens at ${targets.length} sizes`);
 
     const seen = await pool(shots, 4, (s) => look(s, refOf(s.stop)), (s, e) => gap(`${s.size}「${s.screen}」没看成：${e}`));
-    // If a control cannot be pressed on the reference phone either, the replay broke, not the layout.
-    const refBlocked = new Set(replays.find((r) => r.size.name === "ref")?.blocked.map((b) => b.stop));
-    const found = [...seen.flat(), ...replays.filter((r) => r.size.name !== "ref").flatMap((r) => r.blocked).filter((b) => !refBlocked.has(b.stop))];
+    // If a control cannot be pressed on the reference device either, the replay broke, not the layout.
+    const refBlocked = new Set(replays.find((r) => r.size === ref)?.blocked.map((b) => b.stop));
+    const found = [...seen.flat(), ...replays.filter((r) => r.size !== ref).flatMap((r) => r.blocked).filter((b) => !refBlocked.has(b.stop))];
     found.forEach((f, i) => (f.id = `${site}-${i + 1}`));
     say(`${found.length} candidates`);
 

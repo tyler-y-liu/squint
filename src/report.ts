@@ -20,7 +20,7 @@ ${runs.map((r) => `<h2>${esc(r.site)} · <a href="${esc(r.url)}">${esc(r.url)}</
 ${r.issues.map((i) => { const f = i.findings[0]!; return `<article><h3>${++n}. ${esc(i.title)}</h3>
 <div class="meta">${SEV[i.severity]} · ${[...new Set(i.findings.map((x) => `${LABEL[x.size]}「${x.screen}」`))].map(esc).join("、")}</div>
 <div>${esc(f.reason ?? f.detail)}</div>
-<div class="row">${f.images ? `<figure><img src="${img(f.images.target)}" alt=""><figcaption>${esc(LABEL[f.size]!)}，红框是问题处</figcaption></figure><figure><img src="${img(f.images.crop)}" alt=""><figcaption>放大</figcaption></figure>${f.images.ref ? `<figure><img src="${img(f.images.ref)}" alt=""><figcaption>普通手机，对照</figcaption></figure>` : ""}` : ""}</div></article>`; }).join("")}
+<div class="row">${f.images ? `<figure><img src="${img(f.images.target)}" alt=""><figcaption>${esc(LABEL[f.size]!)}，红框是问题处</figcaption></figure><figure><img src="${img(f.images.crop)}" alt=""><figcaption>放大</figcaption></figure>${f.images.ref ? `<figure><img src="${img(f.images.ref)}" alt=""><figcaption>${esc(LABEL[r.walk.sideways ? "refw" : "ref"]!)}，对照</figcaption></figure>` : ""}` : ""}</div></article>`; }).join("")}
 ${r.gaps.length || r.unchecked.length ? `<details><summary>没覆盖到的地方（${r.gaps.length + r.unchecked.length}）</summary><ul>${[...r.gaps, ...r.unchecked.map((u) => `没复核：${u.title}`)].map((g) => `<li>${esc(g)}</li>`).join("")}</ul></details>` : ""}
 ${r.rejected.length ? `<details><summary>复核时划掉的（${r.rejected.length}）</summary><ul>${r.rejected.map((x) => `<li>${esc(`${LABEL[x.size]}「${x.screen}」${x.title}：${x.reason ?? ""}`)}</li>`).join("")}</ul></details>` : ""}`).join("")}
 </html>`;

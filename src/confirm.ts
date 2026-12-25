@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Browser, Page } from "playwright-core";
 import { ask, type Part } from "./model.ts";
 import { goTo } from "./replay.ts";
-import { TARGETS } from "./sizes.ts";
+import { sizeOf } from "./sizes.ts";
 import type { Box, Finding, Shot, Walk } from "./types.ts";
 
 const SYSTEM = `Someone reported layout mistakes on a website. Try to show that each report is WRONG.
@@ -46,11 +46,11 @@ async function outline(page: Page, b: Box | null) {
 /** Re-photographs one screen in a fresh session and asks a second reviewer to knock the reports down. */
 export async function confirm(browser: Browser, walk: Walk, group: Finding[], shot: Shot, ref: Shot | undefined, dir: string): Promise<Finding[]> {
   mkdirSync(dir, { recursive: true });
-  const size = TARGETS.find((s) => s.name === shot.size)!;
+  const size = sizeOf(shot.size);
   const { ctx, page } = await goTo(browser, walk, size, shot.stop, 2);
   const parts: Part[] = [];
   try {
-    if (ref?.tiles[0]) parts.push({ text: "The same screen on an ordinary phone:" }, { image: ref.tiles[0].file });
+    if (ref?.tiles[0]) parts.push({ text: "The same screen on the reference device:" }, { image: ref.tiles[0].file });
     parts.push({ text: `Size under inspection: ${size.width}×${size.height}.` });
     for (const [n, f] of group.entries()) {
       const base = join(dir, `${f.site}-${f.size}-${f.stop}-${n}`);

@@ -6,7 +6,7 @@ import { toCssBox } from "../src/look.ts";
 import { assemble } from "../src/merge.ts";
 import { pool } from "../src/pool.ts";
 import { esc } from "../src/report.ts";
-import { TARGETS } from "../src/sizes.ts";
+import { plan, TARGETS } from "../src/sizes.ts";
 import type { Finding } from "../src/types.ts";
 
 const f = (id: string, severity: Finding["severity"] = "minor"): Finding =>
@@ -45,4 +45,10 @@ test("a job that fails is reported and does not stop the others", async () => {
 
 test("text taken from a site cannot become markup in the report", () => {
   assert.ok(!/[<>"]/.test(esc(`<img src=x onerror="a">`)));
+});
+
+test("a product that must be held sideways is never judged upright, where it only shows a turn-me screen", () => {
+  const { ref, targets } = plan(true);
+  assert.ok([ref, ...targets].every((s) => s.width > s.height));
+  assert.ok(targets.length >= 2);
 });

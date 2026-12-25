@@ -10,7 +10,7 @@ export type Act =
 
 /** One stop on the walk: what the screen is called, and the action that leads to the next stop. */
 export type Stop = { screen: string; capture: boolean; next: Act | null };
-export type Walk = { site: string; url: string; stops: Stop[] };
+export type Walk = { site: string; url: string; sideways: boolean; stops: Stop[] };
 
 export type Hint = { kind: string; el: string; detail: string };
 export type Tile = { file: string; scrollY: number; hints: Hint[] };
