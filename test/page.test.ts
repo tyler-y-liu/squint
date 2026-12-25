@@ -22,6 +22,11 @@ test("a copy hidden at one size does not make the walk press the wrong twin", as
   assert.equal(await page.locator("[data-squint]").getAttribute("id"), "b");
 });
 
+test("the walk is told which controls lie behind an open scene, so it does not waste steps on them", async () => {
+  await page.setContent(`<button>Tab</button><div style="position:fixed;inset:0;background:#fff"><button>Leave</button></div>`);
+  assert.deepEqual((await page.evaluate(listControls)).map((c) => [c.name, c.behind]), [["Tab", true], ["Leave", false]]);
+});
+
 test("a button that something else covers is reported as unpressable, not skipped", async () => {
   await page.setContent(`<button style="position:fixed;left:10px;top:10px">Go</button><div style="position:fixed;inset:0;background:#fff">over</div>`);
   await assert.rejects(perform(page, { do: "click", el: { tag: "button", name: "Go", nth: 0 } }, "https://a.test/"),
@@ -33,4 +38,21 @@ test("measuring sees text past the screen edge, but not cards waiting inside a s
     <div style="overflow-x:auto;width:300px"><p style="margin:80px 0 0 280px;width:200px">card</p></div>`);
   const kinds = (await page.evaluate(measure, { W: 320, H: 300 })).filter((h) => h.kind === "past-screen-edge").map((h) => h.el);
   assert.deepEqual(kinds, ['p "bubble"']);
+});
+
+test("measuring sees a label that hides the small picture it belongs to, but not one standing beside it", async () => {
+  const pic = (left: number, alt: string) => `<img alt="${alt}" src="data:," style="position:absolute;left:${left}px;top:50px;width:60px;height:60px">`;
+  await page.setContent(`${pic(20, "bird")}<b style="position:absolute;left:20px;top:60px;width:60px;height:40px">bird label</b>${pic(200, "tree")}<b style="position:absolute;left:200px;top:120px">tree label</b>`);
+  const hits = (await page.evaluate(measure, { W: 320, H: 300 })).filter((h) => h.kind === "words-over-picture").map((h) => h.el);
+  assert.deepEqual(hits, ['b "bird label"']);
+  await page.setContent(`<button style="width:80px;height:80px"><img src="data:," width="60" height="60">Play</button>`);
+  assert.equal((await page.evaluate(measure, { W: 320, H: 300 })).filter((h) => h.kind === "words-over-picture").length, 0);
+});
+
+test("a button just below a page that is a little too long is measured, but not one far down a long page", async () => {
+  const kinds = async (gap: number) => {
+    await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width"><body style="margin:0"><p style="margin:0;height:${gap}px">question</p><button style="display:block;height:40px">Next</button>`);
+    return (await page.evaluate(measure, { W: 320, H: 300 })).filter((h) => h.kind === "button-just-below-screen").length;
+  };
+  assert.deepEqual([await kinds(310), await kinds(1500), await kinds(100)], [1, 0, 0]);
 });

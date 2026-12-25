@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { Browser } from "playwright-core";
-import { ActError, launch, open, perform, photograph } from "../src/browser.ts";
+import { ActError, difference, launch, open, perform, photograph } from "../src/browser.ts";
+import { CHANGED } from "../src/explore.ts";
 import { REFERENCE, TARGETS } from "../src/sizes.ts";
 import type { Act } from "../src/types.ts";
 
@@ -27,6 +28,7 @@ before(async () => {
     "/panel": `<style>body{margin:0;height:100vh;overflow:hidden}</style><div style="height:100vh;overflow-y:auto">${"<p style='height:40px;margin:0'>row</p>".repeat(60)}</div>`,
     "/wide": `<body style="margin:0;height:2500px"><div style="position:absolute;left:0;top:100px;width:640px;height:10px;background:red"></div>`,
     "/slow": `<button onclick="document.body.innerHTML='<img src=/slow.png width=100 height=100>'">show</button>`,
+    "/late": `<button onclick="this.remove();setTimeout(()=>{document.body.innerHTML='<button onclick=&quot;document.title=1&quot;>second</button>'},4200)">first</button>`,
     "/dice": `<canvas id=c></canvas><button onclick="this.textContent='q'+Math.floor(Math.random()*1e6)+'-'+crypto.getRandomValues(new Uint32Array(1))[0]">roll</button><script>(function f(){for(let i=0;i<7;i++)Math.random();requestAnimationFrame(f)})()</script>`,
   };
   site = createServer((q, res) => {
@@ -50,6 +52,13 @@ test("no kind of write reaches a live server: post, beacon or socket", async () 
 
 test("a site that is down is a failure, not a page without problems", async () => {
   await assert.rejects(open(browser, tiny, `${home}/down`), /503/);
+});
+
+test("an address that does not exist leaves the walk where it was, not on a blank page", async () => {
+  const { ctx, page } = await open(browser, REFERENCE, `${home}/next`);
+  await assert.rejects(perform(page, { do: "goto", path: "/down" }, home), /503/);
+  assert.equal(await page.locator("h1").innerText(), "next page");
+  await ctx.close();
 });
 
 test("leaving the site by link, redirect, form or new tab is refused, and the walk can go on from where it was", async () => {
@@ -99,4 +108,22 @@ test("a random question is the same at every size, even while an animation uses 
     await ctx.close();
   }
   assert.equal(seen.size, 1, [...seen].join(" "));
+});
+
+test("a control that turns up a little later at this size is waited for, or the whole walk stops there", async () => {
+  const { ctx, page } = await open(browser, tiny, `${home}/late`);
+  await perform(page, press("first"), home);
+  await perform(page, press("second"), home);
+  assert.equal(await page.title(), "1");
+  await ctx.close();
+});
+
+test("a small new label counts as a change, the same screen does not", async () => {
+  const { ctx, page } = await open(browser, REFERENCE, `${home}/next`), blank = await browser.newPage();
+  const a = await page.screenshot({ scale: "css" }), same = await page.screenshot({ scale: "css" });
+  await page.evaluate(() => { document.body.innerHTML += `<b style="position:fixed;left:50px;top:300px;width:90px;height:40px;background:#c00"></b>`; });
+  const b = await page.screenshot({ scale: "css" });
+  assert.equal(await difference(blank, a, same), 0);
+  assert.ok(await difference(blank, a, b) > CHANGED);
+  await blank.close(); await ctx.close();
 });

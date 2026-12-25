@@ -5,18 +5,33 @@ import type { Page } from "playwright-core";
 import { ask } from "./model.ts";
 import type { Act } from "./types.ts";
 
-type Tap = Extract<Act, { do: "tap" }>;
+type Tap = Extract<Act, { what: string }>;
 type Point = { x: number; y: number };
 // The second look repeats the walk; asking again could press something else.
-const known = new WeakMap<Tap, Map<string, Point | null>>();
+const known = new WeakMap<Tap, Map<string, { at: Point; ms: number }>>();
 let dir = "", n = 0;
 
-/** Finds a drawn control by eye. Returns null when it is not on the screen. */
+/** Finds a drawn control by eye, and waits for one that comes a little later. Returns null when it is not on the screen. */
 export async function locate(page: Page, act: Tap): Promise<Point | null> {
   const { width, height } = page.viewportSize()!, key = `${width}x${height}`;
-  const seen = known.get(act) ?? new Map<string, Point | null>();
+  const seen = known.get(act) ?? new Map<string, { at: Point; ms: number }>();
   known.set(act, seen);
-  if (seen.has(key)) return seen.get(key)!;
+  const before = seen.get(key);
+  // Pressing at once would hit the place before the control is there.
+  if (before) { await page.waitForTimeout(before.ms); return before.at; }
+  const start = Date.now(), at = await patiently(() => find(page, act, width, height), (p) => p !== null);
+  if (at) seen.set(key, { at, ms: Date.now() - start });
+  return at;
+}
+
+/** A slower size may still be on its way to the screen where the control appears. */
+export async function patiently<T>(look: () => Promise<T>, good: (t: T) => boolean): Promise<T> {
+  let r = await look();
+  for (let i = 0; i < 2 && !good(r); i++) { await new Promise((ok) => setTimeout(ok, 2000)); r = await look(); }
+  return r;
+}
+
+async function find(page: Page, act: Tap, width: number, height: number): Promise<Point | null> {
   dir ||= mkdtempSync(join(tmpdir(), "squint-"));
   const image = join(dir, `${n++}.png`);
   writeFileSync(image, await page.screenshot({ scale: "css" }));
@@ -26,7 +41,5 @@ export async function locate(page: Page, act: Tap): Promise<Point | null> {
     parts: [{ image }, { text: `The image is ${width}×${height} px. Give the centre of: ${act.what}` }],
     schema: { type: "object", properties: { visible: { type: "boolean" }, x: { type: "number" }, y: { type: "number" } }, required: ["visible"] },
   });
-  const at = r.visible && r.x !== undefined && r.y !== undefined && r.x >= 0 && r.y >= 0 && r.x < width && r.y < height ? { x: r.x, y: r.y } : null;
-  seen.set(key, at);
-  return at;
+  return r.visible && r.x !== undefined && r.y !== undefined && r.x >= 0 && r.y >= 0 && r.x < width && r.y < height ? { x: r.x, y: r.y } : null;
 }

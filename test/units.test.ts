@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { allowed } from "../src/browser.ts";
 import { cropRect } from "../src/confirm.ts";
-import { toCssBox } from "../src/look.ts";
+import { pace } from "../src/explore.ts";
+import { droppedBelow, toCssBox } from "../src/look.ts";
 import { assemble } from "../src/merge.ts";
 import { pool } from "../src/pool.ts";
 import { esc } from "../src/report.ts";
 import { plan, TARGETS } from "../src/sizes.ts";
-import type { Finding } from "../src/types.ts";
+import type { Finding, Shot } from "../src/types.ts";
 
 const f = (id: string, severity: Finding["severity"] = "minor"): Finding =>
   ({ id, site: "s", size: "tiny", stop: 0, screen: "x", title: id, detail: "", severity, scrollY: 0, box: { x: 0, y: 0, w: 1, h: 1 }, source: "look" });
@@ -51,4 +52,19 @@ test("a product that must be held sideways is never judged upright, where it onl
   const { ref, targets } = plan(true);
   assert.ok([ref, ...targets].every((s) => s.width > s.height));
   assert.ok(targets.length >= 2);
+});
+
+test("a walk that plays the same game over and over is told to leave", () => {
+  assert.equal(pace(["home", "question 1", "question 2"]), "");
+  assert.match(pace(["home", "question 1", "question 2", "question 3", "question 4"]), /Leave it now/);
+});
+
+test("a button the ordinary phone shows at once and this one does not is always put forward, but not one below on both", () => {
+  const shot = (size: string, ...els: string[]): Shot => ({ site: "s", size, stop: 1, screen: "x", gaps: [],
+    tiles: [{ file: "", scrollY: 0, hints: els.map((el) => ({ kind: "button-just-below-screen", el, detail: "" })) }] });
+  const [f, ...more] = droppedBelow(shot("short", 'button "Next"', 'a "Terms"'), shot("ref", 'a "Terms"'));
+  assert.equal(more.length, 0);
+  assert.match(f!.title, /「Next」$/);
+  assert.deepEqual(droppedBelow(shot("short", 'a "Terms"'), shot("ref", 'a "Terms"')), []);
+  assert.deepEqual(droppedBelow(shot("ref", 'button "Next"'), undefined), []);
 });

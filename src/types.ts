@@ -8,10 +8,20 @@ export type Act =
   | { do: "fill"; el: Desc; text: string }
   | { do: "goto"; path: string }
   /** For drawn (canvas) controls: found again by eye at every size, because positions do not carry over. */
-  | { do: "tap"; what: string };
+  | { do: "tap"; what: string }
+  /** Pedals, accelerators, press-and-hold buttons: a tap does nothing there. */
+  | { do: "hold"; what: string; seconds: number }
+  /** Something is still going on. Part of the walk, or the other sizes run ahead of the screen. */
+  | { do: "wait" };
 
 /** One stop on the walk: what the screen is called, and the action that leads to the next stop. */
-export type Stop = { screen: string; capture: boolean; next: Act | null };
+export type Stop = {
+  screen: string; capture: boolean; next: Act | null;
+  /** Milliseconds this screen was left to play on before the action. Without it the other sizes run ahead of the walk. */
+  pause?: number;
+  /** The action failed on the walk too, and put the page back by loading it again. */
+  fails?: boolean;
+};
 export type Walk = { site: string; url: string; sideways: boolean; stops: Stop[]; notes: string[] };
 
 export type Hint = { kind: string; el: string; detail: string };

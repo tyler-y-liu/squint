@@ -1,7 +1,7 @@
 // These functions run inside the page, so each one must be self-contained.
 import type { Desc, Hint } from "./types.ts";
 
-export type Listed = Desc & { index: number; inView: boolean };
+export type Listed = Desc & { index: number; inView: boolean; behind: boolean };
 
 export function listControls(): Listed[] {
   const seen = new Map<string, number>();
@@ -17,7 +17,9 @@ export function listControls(): Listed[] {
     seen.set(key, nth + 1);
     const s = getComputedStyle(e), r = e.getBoundingClientRect();
     if (s.visibility === "hidden" || s.display === "none" || r.width < 2 || r.height < 2 || (e as HTMLButtonElement).disabled) return;
-    out.push({ tag, name, nth, index: out.length, inView: r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth });
+    const inView = r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
+    const top = inView ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
+    out.push({ tag, name, nth, index: out.length, inView, behind: !!top && !e.contains(top) && !top.contains(e) });
   });
   return out;
 }
@@ -75,7 +77,36 @@ export function measure({ W, H }: { W: number; H: number }): Hint[] {
     }
     if (out.length > 24) break;
   }
-  return out;
+  return [...coveredPictures(), ...justBelow(), ...out];
+
+  /** Words lying on a small picture usually hide the very thing they name. Large pictures are backgrounds. */
+  function coveredPictures(): Hint[] {
+    const shown = (e: Element) => { const s = getComputedStyle(e), r = e.getBoundingClientRect(); return s.visibility !== "hidden" && +s.opacity > 0.3 && r.bottom > 0 && r.top < H && r.right > 0 && r.left < W; };
+    const pictures = [...document.images].filter((i) => { const r = i.getBoundingClientRect(); return r.width > 16 && r.height > 16 && r.width * r.height < W * H * 0.2 && shown(i); });
+    const words = [...document.querySelectorAll<HTMLElement>("body *")].filter((e) => [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent!.trim()) && shown(e));
+    return pictures.flatMap((i) => words.flatMap((e) => {
+      // A button around its own icon is not lying on it.
+      if (e.contains(i)) return [];
+      const a = i.getBoundingClientRect(), b = e.getBoundingClientRect();
+      const share = (Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top))) / (a.width * a.height);
+      return share > 0.3 ? [{ share, kind: "words-over-picture", el: label(e), detail: `covers ${Math.round(share * 100)}% of the frame of a picture "${i.alt || i.src.split("/").at(-1)!.split("?")[0]}", ${at(a)}` }] : [];
+    })).sort((a, b) => b.share - a.share).slice(0, 4).map(({ share, ...h }) => h);
+  }
+
+  /** On a page that is only a little too long, people do not know that they can scroll. */
+  function justBelow(): Hint[] {
+    return [...document.querySelectorAll<HTMLElement>("button,a[href],[role=button]")].flatMap((e) => {
+      const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+      if (r.right <= 0 || r.left >= W || r.width < 3 || r.height < 3 || s.visibility === "hidden" || (e as HTMLButtonElement).disabled) return [];
+      let p: Element | null = e.parentElement;
+      while (p && p !== de && p !== document.body && !(/auto|scroll/.test(getComputedStyle(p).overflowY) && p.scrollHeight > p.clientHeight + 8)) p = p.parentElement;
+      const box = !p || p === document.body ? de : p;
+      const end = box === de ? H : Math.min(H, box.getBoundingClientRect().bottom);
+      if (r.top < end - 12) return [];
+      const extra = box === de ? de.scrollHeight - H : box.scrollHeight - box.clientHeight;
+      return box.scrollTop < 8 && extra < H * 0.4 ? [{ kind: "button-just-below-screen", el: label(e), detail: `starts at y ${Math.round(r.top)}, ${end < H ? `its panel ends` : `the screen ends`} at ${Math.round(end)}, ${extra > 8 ? `the page scrolls only ${Math.round(extra)}px more` : "and the page does not scroll"}` }] : [];
+    }).slice(0, 12);
+  }
 }
 
 /**

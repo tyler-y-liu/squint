@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
-import { locate } from "./locate.ts";
+import { locate, patiently } from "./locate.ts";
 import { listControls, markControl, measure, pendingImages, scrollMain } from "./page-scripts.ts";
 import type { Act, Size, Tile } from "./types.ts";
 
@@ -87,31 +87,46 @@ export class ActError extends Error {
   constructor(why: ActError["why"], message: string) { super(message); this.why = why; }
 }
 
+async function hold(page: Page, at: { x: number; y: number }, seconds: number): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
+    await page.waitForTimeout(Math.min(Math.max(seconds, 0.5), 10) * 1000);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  } finally { await cdp.detach(); }
+}
+
+/** Share of the picture that differs between two photos of the same size, 0 to 1. */
+export async function difference(blank: Page, a: Buffer, b: Buffer): Promise<number> {
+  return blank.evaluate(async (files) => {
+    const [p, q] = await Promise.all(files.map(async (f) => {
+      const i = await createImageBitmap(await (await fetch(`data:image/png;base64,${f}`)).blob());
+      const c = new OffscreenCanvas(i.width, i.height).getContext("2d")!;
+      c.drawImage(i, 0, 0);
+      return c.getImageData(0, 0, i.width, i.height).data;
+    }));
+    if (p!.length !== q!.length) return 1;
+    let n = 0;
+    for (let i = 0; i < p!.length; i += 4) if (Math.abs(p![i]! - q![i]!) + Math.abs(p![i + 1]! - q![i + 1]!) + Math.abs(p![i + 2]! - q![i + 2]!) > 60) n++;
+    return n / (p!.length / 4);
+  }, [a.toString("base64"), b.toString("base64")]);
+}
+
 export async function perform(page: Page, act: Act, home: string): Promise<Settled> {
   if (act.do === "goto") {
-    await visit(page, new URL(act.path, home).href);
+    const from = page.url();
+    // Without the way back, the error page stays and every later step looks at nothing.
+    try { await visit(page, new URL(act.path, home).href); } catch (e) { await visit(page, from); await settle(page); throw e; }
     return settle(page);
   }
+  if (act.do === "wait") { await page.waitForTimeout(2500); return settle(page); }
   const before = page.url();
-  const popup = page.context().waitForEvent("page", { timeout: 1500 }).catch(() => null);
-  if (act.do === "tap") {
-    const at = await locate(page, act);
-    if (!at) throw new ActError("missing", `「${act.what}」 is not on this screen`);
-    await page.touchscreen.tap(at.x, at.y);
-  } else {
-    const found = await page.evaluate(markControl, act.el);
-    if (found !== "ok") throw new ActError(found, `${act.el.tag} "${act.el.name}" is ${found}`);
-    const target = page.locator("[data-squint]");
-    try {
-      if (act.do === "fill") await target.fill(act.text, { timeout: 5000 });
-      else await target.click({ timeout: 5000 });
-    } catch (e) {
-      const m = String(e).match(/from <[^>]+>.{0,80}intercepts pointer events|<[^>]+>.{0,80}intercepts pointer events|outside of the viewport|not stable|not enabled/);
-      throw new ActError("unclickable", `${act.el.tag} "${act.el.name}": ${m?.[0] ?? String(e).slice(0, 200)}`);
-    }
-  }
+  const tabs: Page[] = [], opened = (p: Page) => void tabs.push(p);
+  page.context().on("page", opened);
+  try { await press(page, act); } catch (e) { page.context().off("page", opened); throw e; }
   const settled = await settle(page);
-  const other = await popup;
+  page.context().off("page", opened);
+  const other = tabs[0];
   if (other) {
     const url = other.url();
     await other.close();
@@ -126,6 +141,26 @@ export async function perform(page: Page, act: Act, home: string): Promise<Settl
     throw new ActError("left", "it leads to another site or sends a form");
   }
   return settled;
+}
+
+async function press(page: Page, act: Exclude<Act, { do: "goto" | "wait" }>): Promise<void> {
+  if (act.do === "tap" || act.do === "hold") {
+    const at = await locate(page, act);
+    if (!at) throw new ActError("missing", `「${act.what}」 is not on this screen`);
+    if (act.do === "tap") await page.touchscreen.tap(at.x, at.y);
+    else await hold(page, at, act.seconds);
+  } else {
+    const found = await patiently(() => page.evaluate(markControl, act.el), (f) => f === "ok");
+    if (found !== "ok") throw new ActError(found, `${act.el.tag} "${act.el.name}" is ${found}`);
+    const target = page.locator("[data-squint]");
+    try {
+      if (act.do === "fill") await target.fill(act.text, { timeout: 5000 });
+      else await target.click({ timeout: 5000 });
+    } catch (e) {
+      const m = String(e).match(/from <[^>]+>.{0,80}intercepts pointer events|<[^>]+>.{0,80}intercepts pointer events|outside of the viewport|not stable|not enabled/);
+      throw new ActError("unclickable", `${act.el.tag} "${act.el.name}": ${m?.[0] ?? String(e).slice(0, 200)}`);
+    }
+  }
 }
 
 export const scrollTo = async (page: Page, y: number | null) => page.evaluate(scrollMain, { y, ...(await view(page)) });

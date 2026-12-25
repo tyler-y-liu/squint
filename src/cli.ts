@@ -5,13 +5,13 @@ import { parseArgs } from "node:util";
 import { launch } from "./browser.ts";
 import { confirm } from "./confirm.ts";
 import { explore } from "./explore.ts";
-import { look } from "./look.ts";
+import { droppedBelow, look } from "./look.ts";
 import { assemble, merge, type Issue } from "./merge.ts";
 import { usage } from "./model.ts";
 import { pool } from "./pool.ts";
 import { render } from "./report.ts";
 import { replay } from "./replay.ts";
-import { plan } from "./sizes.ts";
+import { plan, sizeOf } from "./sizes.ts";
 import type { Finding, Walk } from "./types.ts";
 
 export type SiteRun = {
@@ -25,12 +25,12 @@ export type SiteRun = {
   failed: string | null;
 };
 
-const HELP = `squint run <name>=<url> [--steps 10] [--out runs/latest] [--walk saved.json]
+const HELP = `squint run <name>=<url> [--steps 30] [--out runs/latest] [--walk saved.json]
 squint report <out>     rebuild report.html from the site results in <out>
 Exit code: 0 looked at everything it photographed, 1 something was not looked at, 2 wrong usage.`;
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: {
-  steps: { type: "string", default: "10" }, out: { type: "string", default: "runs/latest" }, walk: { type: "string" },
+  steps: { type: "string", default: "30" }, out: { type: "string", default: "runs/latest" }, walk: { type: "string" },
 } });
 const [command, arg] = positionals;
 const steps = Number(values.steps);
@@ -68,28 +68,27 @@ async function run(site: string, url: string, out: string): Promise<number> {
     if (walk.sideways) gap("一打开就要求横着用，所以只看横屏尺寸");
     const replays = await pool([ref, ...targets], 3, async (size) => ({ size, ...(await replay(browser, walk, size, dir)) }),
       (s, e) => { complete = false; gap(`${s.name} 尺寸没走成：${e}`); });
-    for (const p of replays) if (p.stoppedAt) gap(`${p.size.name} 尺寸走到一半断了（${p.stoppedAt}）`);
+    for (const p of replays) if (p.stoppedAt) gap(`${p.size.name} 尺寸走到一半断了（${p.stoppedAt}），${p.missed ? `有 ${p.missed} 个画面没拍` : "后来接上了"}`);
     const refs = replays.find((p) => p.size === ref)?.shots ?? [];
-    const shots = replays.filter((p) => p.size !== ref).flatMap((p) => p.shots);
+    const shots = replays.flatMap((p) => p.shots);
     for (const s of shots) for (const g of s.gaps) gap(`${s.size}「${s.screen}」${g}`);
-    const refOf = (stop: number) => refs.find((s) => s.stop === stop);
+    // The reference is inspected as well: most people hold a phone like it. It has nothing to be compared with.
+    const refOf = (s: { size: string; stop: number }) => (s.size === ref.name ? undefined : refs.find((r) => r.stop === s.stop));
     r.photographed = shots.length;
-    say(`photographed ${shots.length} screens at ${targets.length} sizes`);
+    say(`photographed ${shots.length} screens at ${targets.length + 1} sizes`);
 
-    const seen = await pool(shots, 4, (s) => look(s, refOf(s.stop)), (s, e) => { complete = false; gap(`${s.size}「${s.screen}」没看成：${e}`); });
+    const seen = await pool(shots, 4, (s) => look(s, refOf(s), s.size === ref.name), (s, e) => { complete = false; gap(`${s.size}「${s.screen}」没看成：${e}`); });
     r.inspected = seen.length;
     // If a control cannot be pressed on the reference device either, the replay broke, not the layout.
     const refBlocked = new Set(replays.find((p) => p.size === ref)?.blocked.map((b) => b.stop));
-    const found = [...seen.flat(), ...replays.filter((p) => p.size !== ref).flatMap((p) => p.blocked).filter((b) => !refBlocked.has(b.stop))];
+    const found = [...seen.flat(), ...shots.flatMap((s) => droppedBelow(s, refOf(s))), ...replays.filter((p) => p.size !== ref).flatMap((p) => p.blocked).filter((b) => !refBlocked.has(b.stop))];
     found.forEach((f, i) => (f.id = `${site}-${i + 1}`));
     say(`${found.length} candidates`);
 
-    const groups = [...Map.groupBy(found, (f) => `${f.size}/${f.stop}`).values()];
-    const checked = (await pool(groups, 2, (g) => {
-      const shot = shots.find((s) => s.size === g[0]!.size && s.stop === g[0]!.stop)
-        ?? { site, size: g[0]!.size, stop: g[0]!.stop, screen: g[0]!.screen, tiles: [], gaps: [] };
-      return confirm(browser, walk, g, shot, refOf(shot.stop), dir, out);
-    }, (g, e) => gap(`${g[0]!.size}「${g[0]!.screen}」有 ${g.length} 条没复核成：${e}`))).flat();
+    const checked = (await pool([...Map.groupBy(found, (f) => f.size)], 3, ([name, list]) =>
+      confirm(browser, walk, sizeOf(name), list, (stop) => shots.find((s) => s.size === name && s.stop === stop), (stop) => refOf({ size: name, stop }), dir, out,
+        (g, e) => gap(`${name}「${g[0]!.screen}」有 ${g.length} 条没复核成：${e}`)),
+      ([name], e) => gap(`${name} 尺寸没复核成：${e}`))).flat();
     const byId = new Map(checked.map((f) => [f.id, f]));
     const all = found.map((f) => byId.get(f.id) ?? { ...f, verdict: "unchecked" as const });
     r.rejected = all.filter((f) => f.verdict === "not-real");

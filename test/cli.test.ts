@@ -43,8 +43,8 @@ const run = async (name: string, fail = "", url = home) => {
 test("a saved walk is run against the address given now, and a wrong image number does not lose a finding", async () => {
   const r = await run("ok");
   assert.equal(r.code, 0, r.out);
-  assert.deepEqual([r.json.inspected, r.json.photographed, r.json.failed], [4, 4, null]);
-  assert.equal(r.json.issues.flatMap((i: { findings: unknown[] }) => i.findings).length, 4);
+  assert.deepEqual([r.json.inspected, r.json.photographed, r.json.failed], [6, 6, null]);
+  assert.equal(r.json.issues.flatMap((i: { findings: unknown[] }) => i.findings).length, 6);
   assert.equal((await squint(["report", r.dir])).code, 0);
   assert.ok(existsSync(join(r.dir, "report.html")));
 });
@@ -52,19 +52,19 @@ test("a saved walk is run against the address given now, and a wrong image numbe
 test("when the model answers nothing, the run fails and the report does not claim that screens were looked at", async () => {
   const r = await run("nolook", "look");
   assert.equal(r.code, 1);
-  assert.deepEqual([r.json.inspected, r.json.photographed, r.json.gaps.length], [0, 4, 4]);
+  assert.deepEqual([r.json.inspected, r.json.photographed, r.json.gaps.length], [0, 6, 6]);
   await squint(["report", r.dir]);
-  assert.match(readFileSync(join(r.dir, "report.html"), "utf8"), /看了 0 个画面（拍了 4 个/);
+  assert.match(readFileSync(join(r.dir, "report.html"), "utf8"), /看了 0 个画面（拍了 6 个/);
 });
 
 test("confirmed problems survive a failed grouping step", async () => {
   const r = await run("nomerge", "merge");
-  assert.equal(r.json.issues.length, 4);
+  assert.equal(r.json.issues.length, 6);
 });
 
 test("a report that was judged on the wrong screen is unchecked, not dismissed", async () => {
   const r = await run("wrongscreen", "screen");
-  assert.deepEqual([r.code, r.json.rejected.length, r.json.unchecked.length], [1, 0, 4]);
+  assert.deepEqual([r.code, r.json.rejected.length, r.json.unchecked.length], [1, 0, 6]);
 });
 
 test("a run that breaks replaces the older good result, so nobody reads a stale one", async () => {

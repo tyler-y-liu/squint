@@ -5,6 +5,7 @@ export const REFERENCE: Size = { name: "ref", width: 390, height: 844, dpr: 2, m
 // Heights leave room for the browser's own bars: a full-device viewport hides the bugs people actually hit.
 export const TARGETS: Size[] = [
   { name: "tiny", width: 320, height: 568, dpr: 2, mobile: true },
+  { name: "short", width: 375, height: 553, dpr: 2, mobile: true },
   { name: "land", width: 844, height: 342, dpr: 1.5, mobile: true },
   { name: "padp", width: 768, height: 954, dpr: 1.25, mobile: true },
   { name: "padl", width: 1024, height: 698, dpr: 1.25, mobile: true },
@@ -21,7 +22,7 @@ export const sizeOf = (name: string): Size => {
   return s;
 };
 
-/** Which screen to compare with, and which to inspect. */
+/** Which screen to compare with, and which others to inspect. The first is inspected too, on its own. */
 export function plan(sideways: boolean): { ref: Size; targets: Size[] } {
   return sideways
     ? { ref: SIDEWAYS_REFERENCE, targets: [SHORT_LAND, ...TARGETS.filter((s) => s.width > s.height)] }
@@ -33,6 +34,7 @@ export const LABEL: Record<string, string> = {
   refw: "平板横屏 1180×746",
   lands: "小手机横屏 667×331",
   tiny: "小手机 320×568",
+  short: "矮手机 375×553",
   land: "手机横屏 844×342",
   padp: "平板竖屏 768×954",
   padl: "平板横屏 1024×698",
