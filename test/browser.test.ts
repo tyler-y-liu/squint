@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import type { Browser } from "playwright-core";
+import { ActError, launch, open, perform, photograph } from "../src/browser.ts";
+import { REFERENCE, TARGETS } from "../src/sizes.ts";
+import type { Act } from "../src/types.ts";
+
+const tiny = TARGETS[0]!, dir = mkdtempSync(join(tmpdir(), "squint-test-"));
+const press = (name: string, tag = "button"): Act => ({ do: "click", el: { tag, name, nth: 0 } });
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+const writes: string[] = [];
+let site: Server, other: Server, home = "", away = "", browser: Browser;
+
+const listen = async (s: Server) => { await new Promise<void>((r) => s.listen(0, "127.0.0.1", r)); return `http://127.0.0.1:${(s.address() as AddressInfo).port}`; };
+before(async () => {
+  other = createServer((_, res) => res.setHeader("content-type", "text/html").end("<h1>elsewhere</h1>"));
+  away = await listen(other);
+  const pages: Record<string, string> = {
+    "/": `<h1>home</h1><a href="/next">next</a><a href="${away}/">out</a><a href="/redirect">sly</a><a href="${away}/" target="_blank">out tab</a><a href="/next" target="_blank">next tab</a><form method="post" action="/save"><button>Save</button></form>`,
+    "/next": "<h1>next page</h1>",
+    "/writes": `<script>fetch("/w-fetch",{method:"POST"});navigator.sendBeacon("/w-beacon","x");new WebSocket(location.origin.replace("http","ws")+"/w-socket")</script>`,
+    "/panel": `<style>body{margin:0;height:100vh;overflow:hidden}</style><div style="height:100vh;overflow-y:auto">${"<p style='height:40px;margin:0'>row</p>".repeat(60)}</div>`,
+    "/wide": `<body style="margin:0;height:2500px"><div style="position:absolute;left:0;top:100px;width:640px;height:10px;background:red"></div>`,
+    "/slow": `<button onclick="document.body.innerHTML='<img src=/slow.png width=100 height=100>'">show</button>`,
+    "/dice": `<canvas id=c></canvas><button onclick="this.textContent='q'+Math.floor(Math.random()*1e6)+'-'+crypto.getRandomValues(new Uint32Array(1))[0]">roll</button><script>(function f(){for(let i=0;i<7;i++)Math.random();requestAnimationFrame(f)})()</script>`,
+  };
+  site = createServer((q, res) => {
+    if (q.method !== "GET") { writes.push(q.url!); return void res.end(); }
+    if (q.url === "/redirect") return void res.writeHead(302, { location: away }).end();
+    if (q.url === "/down") return void res.writeHead(503).end("sorry");
+    if (q.url === "/slow.png") return void setTimeout(() => res.setHeader("content-type", "image/png").end(PNG), 2500);
+    res.setHeader("content-type", "text/html").end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">${pages[q.url!] ?? ""}`);
+  });
+  site.on("upgrade", (q, socket) => { writes.push(q.url!); socket.destroy(); });
+  home = await listen(site);
+  browser = await launch();
+});
+after(async () => { await browser.close(); site.close(); other.close(); });
+
+test("no kind of write reaches a live server: post, beacon or socket", async () => {
+  const { ctx } = await open(browser, tiny, `${home}/writes`);
+  await ctx.close();
+  assert.deepEqual(writes, []);
+});
+
+test("a site that is down is a failure, not a page without problems", async () => {
+  await assert.rejects(open(browser, tiny, `${home}/down`), /503/);
+});
+
+test("leaving the site by link, redirect, form or new tab is refused, and the walk can go on from where it was", async () => {
+  const { ctx, page } = await open(browser, REFERENCE, `${home}/`);
+  for (const act of [press("out", "a"), press("sly", "a"), press("out tab", "a"), press("Save")]) {
+    await assert.rejects(perform(page, act, home), (e: unknown) => e instanceof ActError && e.why === "left", JSON.stringify(act));
+    assert.equal(await page.locator("h1").innerText(), "home");
+  }
+  await perform(page, press("next tab", "a"), home);
+  assert.equal(await page.locator("h1").innerText(), "next page");
+  await ctx.close();
+  assert.deepEqual(writes, []);
+});
+
+test("a panel that scrolls inside itself is photographed further down, and what is left out is said", async () => {
+  const { ctx, page } = await open(browser, tiny, `${home}/panel`);
+  const all = await photograph(page, join(dir, "panel"));
+  assert.deepEqual([all.tiles.length, all.tiles.at(-1)!.scrollY, all.gaps], [5, 60 * 40 - tiny.height, []]);
+  const cut = await photograph(page, join(dir, "cut"), 2);
+  assert.equal(cut.gaps.length, 1);
+  await ctx.close();
+});
+
+test("a page that is too wide is photographed without holes, its overflow is measured, and an end it cannot reach is said", async () => {
+  const { ctx, page } = await open(browser, tiny, `${home}/wide`);
+  const { tiles, gaps } = await photograph(page, join(dir, "wide"));
+  tiles.slice(1).forEach((t, i) => assert.ok(t.scrollY - tiles[i]!.scrollY <= tiny.height, `gap before ${t.scrollY}`));
+  assert.ok(tiles.at(-1)!.scrollY + tiny.height >= 2500 - 8 || gaps.length === 1);
+  assert.ok(tiles[0]!.hints.some((h) => h.kind === "page-scrolls-sideways"));
+  await ctx.close();
+});
+
+test("a photo waits for a slow picture, so an empty frame is not reported as a missing picture", async () => {
+  const { ctx, page } = await open(browser, tiny, `${home}/slow`);
+  assert.notEqual(await perform(page, press("show"), home), "loading");
+  assert.equal(await page.evaluate(() => document.images[0]!.naturalWidth), 1);
+  await ctx.close();
+});
+
+test("a random question is the same at every size, even while an animation uses up random numbers", async () => {
+  const seen = new Set<string>();
+  for (const size of [REFERENCE, tiny, tiny]) {
+    const { ctx, page } = await open(browser, size, `${home}/dice`);
+    await page.waitForTimeout(100 * seen.size);
+    await perform(page, press("roll"), home);
+    seen.add(await page.locator("button").innerText());
+    await ctx.close();
+  }
+  assert.equal(seen.size, 1, [...seen].join(" "));
+});

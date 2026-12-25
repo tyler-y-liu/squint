@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { launch } from "./browser.ts";
 import { confirm } from "./confirm.ts";
 import { explore } from "./explore.ts";
 import { look } from "./look.ts";
-import { merge, type Issue } from "./merge.ts";
+import { assemble, merge, type Issue } from "./merge.ts";
 import { usage } from "./model.ts";
 import { pool } from "./pool.ts";
 import { render } from "./report.ts";
@@ -15,74 +15,104 @@ import { plan } from "./sizes.ts";
 import type { Finding, Walk } from "./types.ts";
 
 export type SiteRun = {
-  site: string; url: string; walk: Walk; issues: Issue[]; rejected: Finding[]; unchecked: Finding[];
+  site: string; url: string; issues: Issue[]; rejected: Finding[]; unchecked: Finding[];
   /** What this run did not cover. A clean result means nothing without it. */
-  gaps: string[]; screens: number; seconds: number; calls: number; listUsd: number;
+  gaps: string[];
+  /** Screens a reviewer really looked at, out of those photographed. */
+  inspected: number; photographed: number;
+  seconds: number; calls: number; listUsd: number; sideways: boolean;
+  /** Set when the run stopped early; the rest is then what was known by then. */
+  failed: string | null;
 };
 
 const HELP = `squint run <name>=<url> [--steps 10] [--out runs/latest] [--walk saved.json]
-squint report <out>     rebuild report.html from the site results in <out>`;
+squint report <out>     rebuild report.html from the site results in <out>
+Exit code: 0 looked at everything it photographed, 1 something was not looked at, 2 wrong usage.`;
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: {
   steps: { type: "string", default: "10" }, out: { type: "string", default: "runs/latest" }, walk: { type: "string" },
 } });
 const [command, arg] = positionals;
+const steps = Number(values.steps);
 
-if (command === "run" && arg?.includes("=")) await run(arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1), resolve(values.out));
-else if (command === "report") report(resolve(arg ?? values.out));
+if (command === "run" && arg && /^[\w-]+=https?:\/\//.test(arg) && Number.isInteger(steps) && steps > 0) {
+  const cut = arg.indexOf("=");
+  process.exitCode = await run(arg.slice(0, cut), arg.slice(cut + 1), resolve(values.out));
+} else if (command === "report") report(resolve(arg ?? values.out));
 else { console.error(HELP); process.exit(2); }
 
-async function run(site: string, url: string, out: string) {
-  const t0 = Date.now(), dir = join(out, site), gaps: string[] = [];
-  const say = (m: string) => console.log(`[${site} ${Math.round((Date.now() - t0) / 1000)}s] ${m}`);
-  const gap = (m: string) => { gaps.push(m); say(`! ${m}`); };
+async function run(site: string, url: string, out: string): Promise<number> {
+  const t0 = Date.now(), dir = join(out, site), file = join(out, `${site}.json`);
+  const seconds = () => Math.round((Date.now() - t0) / 1000);
+  const say = (m: string) => console.log(`[${site} ${seconds()}s] ${m}`);
+  const r: SiteRun = { site, url, issues: [], rejected: [], unchecked: [], gaps: [], inspected: 0, photographed: 0, seconds: 0, calls: 0, listUsd: 0, sideways: false, failed: "没跑完" };
+  const gap = (m: string) => { r.gaps.push(m); say(`! ${m}`); };
+  const save = () => writeFileSync(file, JSON.stringify({ ...r, seconds: seconds(), ...usage }, null, 1));
   mkdirSync(dir, { recursive: true });
+  // An older result must not stand in for a run that crashed.
+  rmSync(file, { force: true });
+  save();
+  let complete = true;
   const browser = await launch();
   try {
-    const walk: Walk = values.walk ? JSON.parse(readFileSync(values.walk, "utf8")) : await explore(browser, site, url, Number(values.steps), dir);
+    const walk: Walk = values.walk
+      ? { ...JSON.parse(readFileSync(values.walk, "utf8")), site, url }
+      : await explore(browser, site, url, steps, dir);
     writeFileSync(join(dir, "walk.json"), JSON.stringify(walk, null, 1));
-    say(`walked ${walk.stops.filter((s) => s.capture).length} screens: ${walk.stops.filter((s) => s.capture).map((s) => s.screen).join(" / ")}`);
+    walk.notes.forEach(gap);
+    r.sideways = walk.sideways;
+    const captured = walk.stops.filter((s) => s.capture);
+    say(`walked ${captured.length} screens: ${captured.map((s) => s.screen).join(" / ")}`);
 
     const { ref, targets } = plan(walk.sideways);
-    if (walk.sideways) gap("产品要求横着用，所以只看横屏尺寸");
+    if (walk.sideways) gap("一打开就要求横着用，所以只看横屏尺寸");
     const replays = await pool([ref, ...targets], 3, async (size) => ({ size, ...(await replay(browser, walk, size, dir)) }),
-      (s, e) => gap(`${s.name} 尺寸没走成：${e}`));
-    for (const r of replays) if (r.stoppedAt) gap(`${r.size.name} 尺寸走到一半断了（${r.stoppedAt}）`);
-    const refs = replays.find((r) => r.size === ref)?.shots ?? [];
-    const shots = replays.filter((r) => r.size !== ref).flatMap((r) => r.shots);
-    for (const s of shots) if (s.skippedTiles) gap(`${s.size}「${s.screen}」太长，后面 ${s.skippedTiles} 屏没看`);
-    const refOf = (stop: number) => refs.find((r) => r.stop === stop);
+      (s, e) => { complete = false; gap(`${s.name} 尺寸没走成：${e}`); });
+    for (const p of replays) if (p.stoppedAt) gap(`${p.size.name} 尺寸走到一半断了（${p.stoppedAt}）`);
+    const refs = replays.find((p) => p.size === ref)?.shots ?? [];
+    const shots = replays.filter((p) => p.size !== ref).flatMap((p) => p.shots);
+    for (const s of shots) for (const g of s.gaps) gap(`${s.size}「${s.screen}」${g}`);
+    const refOf = (stop: number) => refs.find((s) => s.stop === stop);
+    r.photographed = shots.length;
     say(`photographed ${shots.length} screens at ${targets.length} sizes`);
 
-    const seen = await pool(shots, 4, (s) => look(s, refOf(s.stop)), (s, e) => gap(`${s.size}「${s.screen}」没看成：${e}`));
+    const seen = await pool(shots, 4, (s) => look(s, refOf(s.stop)), (s, e) => { complete = false; gap(`${s.size}「${s.screen}」没看成：${e}`); });
+    r.inspected = seen.length;
     // If a control cannot be pressed on the reference device either, the replay broke, not the layout.
-    const refBlocked = new Set(replays.find((r) => r.size === ref)?.blocked.map((b) => b.stop));
-    const found = [...seen.flat(), ...replays.filter((r) => r.size !== ref).flatMap((r) => r.blocked).filter((b) => !refBlocked.has(b.stop))];
+    const refBlocked = new Set(replays.find((p) => p.size === ref)?.blocked.map((b) => b.stop));
+    const found = [...seen.flat(), ...replays.filter((p) => p.size !== ref).flatMap((p) => p.blocked).filter((b) => !refBlocked.has(b.stop))];
     found.forEach((f, i) => (f.id = `${site}-${i + 1}`));
     say(`${found.length} candidates`);
 
     const groups = [...Map.groupBy(found, (f) => `${f.size}/${f.stop}`).values()];
     const checked = (await pool(groups, 2, (g) => {
-      const shot = shots.find((s) => s.size === g[0]!.size && s.stop === g[0]!.stop);
-      if (!shot) throw new Error("no photo of this screen");
-      return confirm(browser, walk, g, shot, refOf(shot.stop), dir);
+      const shot = shots.find((s) => s.size === g[0]!.size && s.stop === g[0]!.stop)
+        ?? { site, size: g[0]!.size, stop: g[0]!.stop, screen: g[0]!.screen, tiles: [], gaps: [] };
+      return confirm(browser, walk, g, shot, refOf(shot.stop), dir, out);
     }, (g, e) => gap(`${g[0]!.size}「${g[0]!.screen}」有 ${g.length} 条没复核成：${e}`))).flat();
     const byId = new Map(checked.map((f) => [f.id, f]));
     const all = found.map((f) => byId.get(f.id) ?? { ...f, verdict: "unchecked" as const });
-    const issues = await merge(all.filter((f) => f.verdict === "real"));
-    const result: SiteRun = {
-      site, url, walk, issues, gaps, rejected: all.filter((f) => f.verdict === "not-real"), unchecked: all.filter((f) => f.verdict === "unchecked"),
-      screens: shots.length, seconds: Math.round((Date.now() - t0) / 1000), calls: usage.calls, listUsd: usage.listUsd,
-    };
-    writeFileSync(join(out, `${site}.json`), JSON.stringify(result, null, 1));
-    say(`done: ${issues.length} issues, ${result.rejected.length} rejected, ${result.unchecked.length} unchecked, ${usage.calls} calls, list price $${usage.listUsd.toFixed(2)}`);
-    for (const i of issues) console.log(`  - [${i.severity}] ${i.title} (${[...new Set(i.findings.map((f) => f.size))].join(", ")})`);
-  } finally { await browser.close(); }
+    r.rejected = all.filter((f) => f.verdict === "not-real");
+    r.unchecked = all.filter((f) => f.verdict === "unchecked");
+    if (r.unchecked.length) complete = false;
+    const real = all.filter((f) => f.verdict === "real");
+    r.issues = await merge(real).catch((e) => { gap(`没能归类，同一个毛病可能重复列出：${e}`); return assemble(real, []); });
+    r.failed = null;
+  } catch (e) {
+    r.failed = e instanceof Error ? e.message : String(e);
+  } finally {
+    save();
+    await browser.close();
+  }
+  if (r.failed) say(`FAILED: ${r.failed}`);
+  say(`${r.failed ? "stopped" : "done"}: ${r.issues.length} issues, ${r.rejected.length} rejected, ${r.unchecked.length} unchecked, looked at ${r.inspected}/${r.photographed} screens, ${r.gaps.length} gaps, ${usage.calls} calls, list price $${usage.listUsd.toFixed(2)}`);
+  for (const i of r.issues) console.log(`  - [${i.severity}] ${i.title} (${[...new Set(i.findings.map((f) => f.size))].join(", ")})`);
+  return !r.failed && complete && r.inspected > 0 && r.inspected === r.photographed ? 0 : 1;
 }
 
 function report(out: string) {
   if (!existsSync(out)) { console.error(`no such folder: ${out}`); process.exit(2); }
   const runs = readdirSync(out).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(out, f), "utf8")) as SiteRun);
-  writeFileSync(join(out, "report.html"), render(runs));
+  writeFileSync(join(out, "report.html"), render(runs, out));
   console.log(join(out, "report.html"));
 }

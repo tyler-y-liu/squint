@@ -1,7 +1,8 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import type { Browser, Page } from "playwright-core";
 import { ask, type Part } from "./model.ts";
+import { scrollTo } from "./browser.ts";
 import { goTo } from "./replay.ts";
 import { sizeOf } from "./sizes.ts";
 import type { Box, Finding, Shot, Walk } from "./types.ts";
@@ -17,11 +18,11 @@ const SCHEMA = {
   properties: { verdicts: { type: "array", items: {
     type: "object",
     properties: {
-      n: { type: "integer" }, real: { type: "boolean" },
+      n: { type: "integer" }, sameScreen: { type: "boolean", description: "False if the photos of this report show a different screen from the one it describes, so it cannot be judged" }, real: { type: "boolean" },
       reason: { type: "string", description: "What the fresh photos show, in simplified Chinese, one sentence" },
       severity: { enum: ["blocks", "ugly", "minor"] },
     },
-    required: ["n", "real", "reason", "severity"],
+    required: ["n", "sameScreen", "real", "reason", "severity"],
   } } },
   required: ["verdicts"],
 };
@@ -44,7 +45,7 @@ async function outline(page: Page, b: Box | null) {
 }
 
 /** Re-photographs one screen in a fresh session and asks a second reviewer to knock the reports down. */
-export async function confirm(browser: Browser, walk: Walk, group: Finding[], shot: Shot, ref: Shot | undefined, dir: string): Promise<Finding[]> {
+export async function confirm(browser: Browser, walk: Walk, group: Finding[], shot: Shot, ref: Shot | undefined, dir: string, root: string): Promise<Finding[]> {
   mkdirSync(dir, { recursive: true });
   const size = sizeOf(shot.size);
   const { ctx, page } = await goTo(browser, walk, size, shot.stop, 2);
@@ -52,26 +53,33 @@ export async function confirm(browser: Browser, walk: Walk, group: Finding[], sh
   try {
     if (ref?.tiles[0]) parts.push({ text: "The same screen on the reference device:" }, { image: ref.tiles[0].file });
     parts.push({ text: `Size under inspection: ${size.width}×${size.height}.` });
-    for (const [n, f] of group.entries()) {
+    const files = group.map((f, n) => {
       const base = join(dir, `${f.site}-${f.size}-${f.stop}-${n}`);
-      const y = shot.tiles[f.tile]?.scrollY ?? 0;
-      await page.evaluate((y) => scrollTo({ top: y, behavior: "instant" }), y);
-      await page.waitForTimeout(400);
-      await outline(page, null);
-      const crop = `${base}-crop.png`, target = `${base}-target.png`, later = `${base}-later.png`;
+      return { crop: `${base}-crop.png`, target: `${base}-target.png`, later: `${base}-later.png` };
+    });
+    // Every report is photographed first and waited for once: some screens move on by themselves after a few seconds.
+    for (const [n, f] of group.entries()) {
+      const { crop, target } = files[n]!;
+      await scrollTo(page, f.scrollY);
+      await page.waitForTimeout(300);
       writeFileSync(crop, await page.screenshot({ clip: cropRect(f.box, size.width, size.height) }));
       await outline(page, f.box);
       writeFileSync(target, await page.screenshot());
       await outline(page, null);
-      await page.waitForTimeout(2500);
+    }
+    await page.waitForTimeout(2500);
+    for (const [n, f] of group.entries()) {
+      const { crop, target, later } = files[n]!;
+      await scrollTo(page, f.scrollY);
+      await page.waitForTimeout(300);
       writeFileSync(later, await page.screenshot({ scale: "css" }));
-      f.images = { target, crop, ref: ref?.tiles[0]?.file ?? null };
+      f.images = { target: relative(root, target), crop: relative(root, crop), ref: ref?.tiles[0] ? relative(root, ref.tiles[0].file) : null };
       parts.push({ text: `Report ${n}: ${f.title}. ${f.detail}\nPhoto with outline, crop, and the same place 2.5 s later:` }, { image: target }, { image: crop }, { image: later });
     }
   } finally { await ctx.close(); }
-  const { verdicts } = await ask<{ verdicts: { n: number; real: boolean; reason: string; severity: Finding["severity"] }[] }>({ system: SYSTEM, parts, schema: SCHEMA });
+  const { verdicts } = await ask<{ verdicts: { n: number; sameScreen: boolean; real: boolean; reason: string; severity: Finding["severity"] }[] }>({ system: SYSTEM, parts, schema: SCHEMA });
   return group.map((f, n) => {
     const v = verdicts.find((v) => v.n === n);
-    return v ? { ...f, verdict: v.real ? "real" : "not-real", reason: v.reason, severity: v.severity } : { ...f, verdict: "unchecked" };
+    return v?.sameScreen ? { ...f, verdict: v.real ? "real" : "not-real", reason: v.reason, severity: v.severity } : { ...f, verdict: "unchecked" };
   });
 }

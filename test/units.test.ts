@@ -10,7 +10,7 @@ import { plan, TARGETS } from "../src/sizes.ts";
 import type { Finding } from "../src/types.ts";
 
 const f = (id: string, severity: Finding["severity"] = "minor"): Finding =>
-  ({ id, site: "s", size: "tiny", stop: 0, screen: "x", title: id, detail: "", severity, tile: 0, box: { x: 0, y: 0, w: 1, h: 1 }, source: "look" });
+  ({ id, site: "s", size: "tiny", stop: 0, screen: "x", title: id, detail: "", severity, scrollY: 0, box: { x: 0, y: 0, w: 1, h: 1 }, source: "look" });
 
 test("a run cannot write to a live site or wander off to another one", () => {
   const home = "https://a.test/try";

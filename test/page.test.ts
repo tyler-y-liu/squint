@@ -5,7 +5,7 @@ import { ActError, perform } from "../src/browser.ts";
 import { listControls, markControl, measure } from "../src/page-scripts.ts";
 
 let browser: Browser, page: Page;
-before(async () => { browser = await chromium.launch(); page = await browser.newPage({ viewport: { width: 320, height: 300 } }); });
+before(async () => { browser = await chromium.launch(); page = await browser.newPage({ viewport: { width: 320, height: 300 }, isMobile: true, hasTouch: true }); });
 after(() => browser.close());
 
 test("the walk still finds a control whose label is longer on a wider screen, but never guesses between two", async () => {
@@ -31,6 +31,6 @@ test("a button that something else covers is reported as unpressable, not skippe
 test("measuring sees text past the screen edge, but not cards waiting inside a sideways scroller", async () => {
   await page.setContent(`<p style="position:absolute;left:250px;width:100px;margin:0">bubble</p>
     <div style="overflow-x:auto;width:300px"><p style="margin:80px 0 0 280px;width:200px">card</p></div>`);
-  const kinds = (await page.evaluate(measure)).filter((h) => h.kind === "past-screen-edge").map((h) => h.el);
+  const kinds = (await page.evaluate(measure, { W: 320, H: 300 })).filter((h) => h.kind === "past-screen-edge").map((h) => h.el);
   assert.deepEqual(kinds, ['p "bubble"']);
 });

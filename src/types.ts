@@ -6,11 +6,13 @@ export type Desc = { tag: string; name: string; nth: number };
 export type Act =
   | { do: "click"; el: Desc }
   | { do: "fill"; el: Desc; text: string }
-  | { do: "goto"; path: string };
+  | { do: "goto"; path: string }
+  /** For drawn (canvas) controls: found again by eye at every size, because positions do not carry over. */
+  | { do: "tap"; what: string };
 
 /** One stop on the walk: what the screen is called, and the action that leads to the next stop. */
 export type Stop = { screen: string; capture: boolean; next: Act | null };
-export type Walk = { site: string; url: string; sideways: boolean; stops: Stop[] };
+export type Walk = { site: string; url: string; sideways: boolean; stops: Stop[]; notes: string[] };
 
 export type Hint = { kind: string; el: string; detail: string };
 export type Tile = { file: string; scrollY: number; hints: Hint[] };
@@ -22,8 +24,8 @@ export type Shot = {
   stop: number;
   screen: string;
   tiles: Tile[];
-  /** Tiles that exist on the page but were not photographed. */
-  skippedTiles: number;
+  /** What the photos leave out, in words for the report. */
+  gaps: string[];
 };
 
 export type Finding = {
@@ -35,11 +37,13 @@ export type Finding = {
   title: string;
   detail: string;
   severity: "blocks" | "ugly" | "minor";
-  tile: number;
-  /** CSS pixels inside the tile. */
+  /** Scroll position of the photo the box belongs to. */
+  scrollY: number;
+  /** CSS pixels on the screen. */
   box: Box;
   source: "look" | "replay";
   verdict?: "real" | "not-real" | "unchecked";
   reason?: string;
+  /** Relative to the run folder, so a run can be moved. */
   images?: { target: string; crop: string; ref: string | null };
 };
