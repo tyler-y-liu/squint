@@ -26,16 +26,19 @@ export function listControls(): Listed[] {
 export function markControl(d: Desc): "ok" | "hidden" | "missing" {
   document.querySelectorAll("[data-squint]").forEach((e) => e.removeAttribute("data-squint"));
   const sel = "button,a[href],[role=button],[role=tab],[role=switch],[role=option],input,select,textarea,summary,[onclick]";
-  let n = 0;
-  for (const e of document.querySelectorAll<HTMLElement>(sel)) {
-    const name = (e.getAttribute("aria-label") || e.innerText || e.getAttribute("placeholder") || e.getAttribute("title") || "")
-      .trim().replace(/\s+/g, " ").slice(0, 60);
-    if (e.tagName.toLowerCase() !== d.tag || name !== d.name || n++ !== d.nth) continue;
-    e.setAttribute("data-squint", "1");
-    const r = e.getBoundingClientRect(), s = getComputedStyle(e);
-    return s.display === "none" || s.visibility === "hidden" || r.width < 2 ? "hidden" : "ok";
+  const same = [...document.querySelectorAll<HTMLElement>(sel)].filter((e) => e.tagName.toLowerCase() === d.tag).map((e) => ({
+    e, name: (e.getAttribute("aria-label") || e.innerText || e.getAttribute("placeholder") || e.getAttribute("title") || "").trim().replace(/\s+/g, " ").slice(0, 60),
+  }));
+  let e = same.filter((x) => x.name === d.name)[d.nth]?.e;
+  if (!e && d.name.length > 1) {
+    // Wider screens often show more of a label. Accept that only when one control fits, or the walk goes astray.
+    const near = same.filter((x) => x.name.length > 1 && (x.name.startsWith(d.name) || d.name.startsWith(x.name)));
+    if (near.length === 1) e = near[0]!.e;
   }
-  return "missing";
+  if (!e) return "missing";
+  e.setAttribute("data-squint", "1");
+  const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+  return s.display === "none" || s.visibility === "hidden" || r.width < 2 ? "hidden" : "ok";
 }
 
 /** Measured facts handed to the model as hints. They over-report on purpose; they are never findings by themselves. */
