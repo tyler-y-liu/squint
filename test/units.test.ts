@@ -1,0 +1,48 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { allowed } from "../src/browser.ts";
+import { cropRect } from "../src/confirm.ts";
+import { toCssBox } from "../src/look.ts";
+import { assemble } from "../src/merge.ts";
+import { pool } from "../src/pool.ts";
+import { esc } from "../src/report.ts";
+import { TARGETS } from "../src/sizes.ts";
+import type { Finding } from "../src/types.ts";
+
+const f = (id: string, severity: Finding["severity"] = "minor"): Finding =>
+  ({ id, site: "s", size: "tiny", stop: 0, screen: "x", title: id, detail: "", severity, tile: 0, box: { x: 0, y: 0, w: 1, h: 1 }, source: "look" });
+
+test("a run cannot write to a live site or wander off to another one", () => {
+  const home = "https://a.test/try";
+  assert.equal(allowed("GET", true, "https://a.test/other", home), true);
+  assert.equal(allowed("GET", false, "https://fonts.test/f.woff2", home), true);
+  assert.equal(allowed("POST", false, "https://a.test/api", home), false);
+  assert.equal(allowed("DELETE", false, "https://a.test/api", home), false);
+  assert.equal(allowed("GET", true, "https://login.test/", home), false);
+});
+
+test("a box drawn outside the photo still gives a croppable area on the screen", () => {
+  const tiny = TARGETS[0]!;
+  const b = toCssBox([208, 182, 700, 274], tiny);
+  assert.deepEqual(b, { x: 104, y: 91, w: 216, h: 46 });
+  const c = cropRect(b, tiny.width, tiny.height);
+  assert.ok(c.x >= 0 && c.x + c.width <= tiny.width && c.y + c.height <= tiny.height);
+  const edge = cropRect(toCssBox([9999, 9999, 9999, 9999], tiny), tiny.width, tiny.height);
+  assert.ok(edge.width > 0 && edge.height > 0);
+});
+
+test("grouping never loses or repeats a confirmed problem, even if the model garbles the ids", () => {
+  const issues = assemble([f("a"), f("b", "blocks"), f("c")], [{ title: "g", ids: ["a", "a", "ghost"] }, { title: "h", ids: ["a"] }]);
+  assert.deepEqual(issues.flatMap((i) => i.findings.map((x) => x.id)).sort(), ["a", "b", "c"]);
+  assert.equal(issues[0]!.severity, "blocks");
+});
+
+test("a job that fails is reported and does not stop the others", async () => {
+  const lost: number[] = [];
+  const out = await pool([1, 2, 3], 2, async (n) => { if (n === 2) throw new Error("x"); return n; }, (n) => lost.push(n));
+  assert.deepEqual([out.sort(), lost], [[1, 3], [2]]);
+});
+
+test("text taken from a site cannot become markup in the report", () => {
+  assert.ok(!/[<>"]/.test(esc(`<img src=x onerror="a">`)));
+});
