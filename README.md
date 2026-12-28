@@ -97,6 +97,16 @@ The first command opens a window. Sign in there yourself, then press Enter in th
 - Some sites load their data with POST, GraphQL for one, and stay empty because squint refuses it. Allow that one address with `--allow-post /graphql` or `--allow-post https://api.example.com/graphql`. Anything the site can change through that address can then be changed.
 - Some sign-in pages, Google's among them, may refuse a browser that is driven by a program. A sign-in that lives only in `sessionStorage` is not kept.
 
+If the server itself asks for a password, in the small window of the browser, put it into the address:
+
+```bash
+npx github:tyler-y-liu/squint run app=https://user:password@staging.example.com
+```
+
+In a user name or password write `/` as `%2F`, `?` as `%3F`, `#` as `%23`, `@` as `%40` and `%` as `%25`. The password is sent to that one address only (the same scheme, host and port), and it is left out of the results, the output and what the model gets. `recheck` therefore needs it again: `squint recheck runs/latest/app.json app=https://user:password@staging.example.com`. Reports made by an earlier version may still hold it.
+
+The rest of the address, everything after a `?` included, is in the report as you gave it. Do not use an address with a key or a token in it; sign in as described above instead.
+
 ## Another model
 
 Any service that speaks OpenAI's chat completions will do, if the model can look at images:

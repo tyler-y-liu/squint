@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { dirname, join, resolve } from "node:path";
 import { constants as osConstants } from "node:os";
 import { parseArgs } from "node:util";
+import { masked, readClean, takeLogin, type Login } from "./address.ts";
 import { access, difference, launch, launchWebkit, login } from "./browser.ts";
 import { accepted, confirm } from "./confirm.ts";
 import { CHANGED, explore } from "./explore.ts";
@@ -57,6 +58,7 @@ squint recheck <out>/<name>.json [<name>=<url>] [--only-old] [options]   repeat 
   --locale  browser language the site sees; by default that of the saved walk, else en-US, or zh-HK with --lang zh
 squint login <url> --auth <file>   sign in yourself in a window; the session is kept in <file>
 squint report <out>     rebuild report.html from the site results in <out>
+If the server itself asks for a user name and password, put them into the address: mysite=https://user:password@example.com/
 Exit code: 0 looked at everything it photographed, 1 something was not looked at or could not be told, 2 wrong usage, 3 see --fail-on.`;
 
 const stop = (why: string): never => { console.error(why); process.exit(2); };
@@ -67,8 +69,10 @@ const parse = () => parseArgs({ allowPositionals: true, options: {
   also: { type: "string" }, quick: { type: "boolean", default: false }, ignore: { type: "string" }, "fail-on": { type: "string" }, "max-usd": { type: "string" }, "only-old": { type: "boolean", default: false },
   sizes: { type: "string" }, auth: { type: "string" }, "allow-post": { type: "string", multiple: true, default: [] },
 } });
-const { values, positionals } = (() => { try { return parse(); } catch (e) { return stop(`${(e as Error).message}\nsquint --help lists the options.`); } })();
+const { values, positionals: given } = (() => { try { return parse(); } catch (e) { return stop(`${(e as Error).message}\nsquint --help lists the options.`); } })();
 if (values.help) { console.log(HELP); process.exit(0); }
+// Taken out before anything else, so that no message, file or prompt can hold the password.
+const split = given.map(takeLogin), positionals = split.map((p) => p.address);
 const [command, arg] = positionals;
 const steps = Number(values.steps), sizes = values.sizes?.split(","), also = values.also?.split(",") ?? [];
 const unknown = [...(sizes ?? []), ...also].find((s) => !NAMES.includes(s));
@@ -90,14 +94,15 @@ if (values.ignore !== undefined) {
   accepted.push(...readFileSync(values.ignore, "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")));
 }
 /** An earlier run that is to be repeated. */
-type Before = { run: SiteRun; file: string; root: string };
+type Before = { run: SiteRun; file: string; root: string; login?: Login };
 
 const extra = positionals.slice(command === "recheck" ? 3 : 2).join(" ");
-if ((command === "run" || command === "recheck") && extra) stop(`squint ${command} takes one site at a time; left over: ${extra}. To have several sites in one report, run them one after another with the same --out.`);
+if ((command === "run" || command === "recheck") && extra) stop(`squint ${command} takes one site at a time; left over: ${masked(extra)}. To have several sites in one report, run them one after another with the same --out.`);
 
-const named = (site: string): string => /^[\w-]+=https?:\/\//.test(site) ? site
-  : stop(/^https?:\/\//.test(site) ? `the site needs a name, which the results are called after: mysite=${site}`
-    : `"${site}" is not <name>=<url>, such as mysite=https://example.com. The name has only letters, digits, - and _`);
+const readable = (url: string): string => URL.canParse(url) ? url : stop("the address is not valid. In a user name or password, write / as %2F, ? as %3F, # as %23 and % as %25");
+const named = (site: string): string => /^[\w-]+=https?:\/\//.test(site) ? (readable(site.slice(site.indexOf("=") + 1)), site)
+  : stop(/^https?:\/\//.test(site) ? `the site needs a name, which the results are called after: mysite=${masked(site)}`
+    : `"${masked(site)}" is not <name>=<url>, such as mysite=https://example.com. The name has only letters, digits, - and _`);
 if (command === "recheck" && arg) {
   if (positionals[2]) named(positionals[2]);
   const before = earlier(arg);
@@ -107,18 +112,24 @@ if (command === "recheck" && arg) {
   if (!existsSync(values.walk)) stop(`the walk of that run is gone: ${values.walk}`);
   const out = resolve(process.argv.some((a) => /^--out(=|$)/.test(a)) ? values.out : "runs/recheck");
   if (out === before.root) stop("the results would overwrite the earlier ones; choose another --out");
+  access.login = positionals[2] ? split[2]!.login : before.login;
   await start(positionals[2] ?? `${before.run.site}=${before.run.url}`, out, before);
 } else if (command === "run" && arg) {
   if (!(Number.isInteger(steps) && steps > 0)) stop("--steps takes a whole number above 0");
+  access.login = split[1]!.login;
   await start(named(arg), resolve(values.out));
-} else if (command === "login" && arg && /^https?:\/\//.test(arg) && values.auth) await signIn(arg, values.auth);
+} else if (command === "login" && arg && /^https?:\/\//.test(arg) && values.auth) {
+  access.login = split[1]!.login;
+  await signIn(readable(arg), values.auth);
+}
 else if (command === "report") report(resolve(arg ?? values.out));
 else { console.error(HELP); process.exit(2); }
 
 function earlier(file: string): Before {
   try {
-    const run = JSON.parse(readFileSync(file, "utf8")) as SiteRun;
-    if (Array.isArray(run.issues) && run.site && run.url) return { run, file, root: dirname(resolve(file)) };
+    const text = readFileSync(file, "utf8"), run = readClean<SiteRun>(text);
+    // Results of earlier versions still hold the password, and the site cannot be opened without it.
+    if (Array.isArray(run.issues) && run.site && run.url) return { run, file, root: dirname(resolve(file)), login: takeLogin(JSON.parse(text).url).login };
   } catch { /* said below */ }
   return stop(`${file} is not a result of squint run; it is called <out>/<name>.json`);
 }
@@ -151,7 +162,7 @@ function saved(file: string, site: string, url: string): Walk {
   if (!existsSync(file)) stop(`${file} does not exist; a run saves its walk as <out>/<name>/walk.json`);
   const old = ((): Walk => {
     try {
-      const w = JSON.parse(readFileSync(file, "utf8")) as Walk;
+      const w = readClean<Walk>(readFileSync(file, "utf8"));
       if (Array.isArray(w.stops) && Array.isArray(w.notes)) return w;
     } catch { /* said below */ }
     return stop(`${file} is not a saved walk; a run saves its walk as <out>/<name>/walk.json`);
@@ -332,7 +343,7 @@ function report(out: string) {
   if (!existsSync(out)) { console.error(`no such folder: ${out}`); process.exit(2); }
   const runs = readdirSync(out).filter((f) => f.endsWith(".json")).flatMap((f): SiteRun[] => {
     // The folder may hold other things too.
-    try { const r = JSON.parse(readFileSync(join(out, f), "utf8")); return Array.isArray(r?.issues) ? [r] : []; }
+    try { const r = readClean<SiteRun>(readFileSync(join(out, f), "utf8")); return Array.isArray(r?.issues) ? [r] : []; }
     catch { console.error(`left out of the report, not readable as JSON: ${f}`); return []; }
   });
   writeFileSync(join(out, "report.html"), render(runs, out));

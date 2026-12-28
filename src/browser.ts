@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { chmodSync, writeFileSync } from "node:fs";
-import { chromium, webkit, type Browser, type BrowserContext, type Page, type Request } from "playwright-core";
+import { chromium, webkit, type Browser, type BrowserContext, type Page, type Request, type Response } from "playwright-core";
+import type { Login } from "./address.ts";
 import { codeFault, loadFault, sameSite, type Fault } from "./faults.ts";
 import { count as plural, output, quote, t } from "./lang.ts";
 import { locate, patiently, renamed, sizeNames } from "./locate.ts";
@@ -9,8 +10,8 @@ import type { Act, Box, Size, Tile } from "./types.ts";
 
 export const MAX_TILES = 6;
 
-/** Set once from the command line. `state`: a saved sign-in. `posts`: host and path of addresses that may be posted to, for sites that also read that way. */
-export const access: { state?: string; posts: string[] } = { posts: [] };
+/** Set once from the command line. `state`: a saved sign-in. `posts`: host and path of addresses that may be posted to, for sites that also read that way. `login`: a user name and password that the server itself asks for. */
+export const access: { state?: string; login?: Login; posts: string[] } = { posts: [] };
 
 /** For a caller that answers Ctrl-C itself. */
 const OWN = { handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false };
@@ -40,7 +41,7 @@ export async function launchWebkit(): Promise<Browser> {
 
 /** Opens a window for the user to sign in, and keeps the session once `done`. squint never sees the password. */
 export async function login(browser: Browser, url: string, file: string, done: Promise<unknown>): Promise<void> {
-  const ctx = await browser.newContext({ viewport: null, locale: output.locale });
+  const ctx = await browser.newContext({ viewport: null, locale: output.locale, httpCredentials: access.login });
   const page = await ctx.newPage();
   const closed = new Promise<never>((_, no) => {
     const check = () => { if (!ctx.pages().length) no(new Error("the window was closed before the sign-in was saved")); };
@@ -117,7 +118,7 @@ const view = (page: Page) => page.evaluate(() => ({ W: Math.round(visualViewport
 
 export async function open(browser: Browser, size: Size, home: string, dpr = size.dpr): Promise<{ ctx: BrowserContext; page: Page; settled: Settled }> {
   const ctx = await browser.newContext({
-    viewport: { width: size.width, height: size.height }, deviceScaleFactor: dpr, isMobile: size.mobile, hasTouch: size.mobile, colorScheme: size.dark ? "dark" : "light", locale: output.locale, storageState: access.state,
+    viewport: { width: size.width, height: size.height }, deviceScaleFactor: dpr, isMobile: size.mobile, hasTouch: size.mobile, colorScheme: size.dark ? "dark" : "light", locale: output.locale, storageState: access.state, httpCredentials: access.login,
     // The filter below does not see what a service worker or a shared worker sends.
     serviceWorkers: "block",
   });
@@ -192,8 +193,16 @@ async function visit(page: Page, url: string): Promise<void> {
   const stays = url.includes("#") && bare(page.url()) === bare(url);
   log.visiting = true;
   const res = await page.goto(url, { waitUntil: "load", timeout: 25_000 }).finally(() => { log.visiting = false; });
-  if (!res?.ok() && !(stays && !res)) throw new Error(`${url} answered ${res?.status() ?? "nothing"}`);
+  if (!res?.ok() && !(stays && !res)) throw new Error(`${url} answered ${res?.status() ?? "nothing"}${res?.status() === 401 ? await whyRefused(res) : ""}`);
   if (new URL(page.url()).host !== new URL(url).host) throw new Error(`${url} leads to another host, ${new URL(page.url()).host}; start there instead`);
+}
+
+/** Only for the password that the browser itself would ask for in a window of its own. */
+async function whyRefused(res: Response): Promise<string> {
+  if (!/^(basic|digest)\b/im.test((await res.headerValue("www-authenticate")) ?? "")) return "";
+  const { origin, protocol, host } = new URL(res.url());
+  if (access.login?.origin === origin) return " and did not accept the user name and password given";
+  return `: ${origin} asks for a user name and password. Give them in the address: <name>=${protocol}//user:password@${host}/`;
 }
 
 export type Settled = "still" | "moving" | "loading";
