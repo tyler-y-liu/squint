@@ -25,6 +25,9 @@ before(async () => {
     "/": `<h1>home</h1><a href="/next">next</a><a href="${away}/">out</a><a href="/redirect">sly</a><a href="${away}/" target="_blank">out tab</a><a href="/next" target="_blank">next tab</a><form method="post" action="/save"><button>Save</button></form>`,
     "/next": "<h1>next page</h1>",
     "/map": `<h1>find us</h1><iframe src="${away}/" width="300" height="200"></iframe><iframe src="/next" width="300" height="100"></iframe>`,
+    "/veil": `<body style="margin:0"><h1>buy now</h1><iframe src="${away}/" style="position:fixed;inset:0;width:100%;height:100%;border:0"></iframe>`,
+    "/veil-through": `<body style="margin:0"><h1>buy now</h1><iframe src="${away}/" style="position:fixed;inset:0;width:100%;height:100%;border:0;pointer-events:none"></iframe>`,
+    "/lightbox": `<body style="margin:0"><h1>buy now</h1><div style="position:fixed;inset:0;background:#000"><iframe src="${away}/" style="width:100%;height:300px;border:0"></iframe></div>`,
     "/signin": `<script>document.cookie="user=ann;path=/";localStorage.setItem("token","t1")</script>signed in`,
     "/account": `<h1></h1><a href="/logout">leave</a><a href="/wp.php?action=logout&n=1">leave by query</a><img src="/icons/logout.png"><script>document.querySelector("h1").textContent=document.cookie+" "+localStorage.getItem("token")</script>`,
     "/login": `<input placeholder="mail">`,
@@ -86,11 +89,22 @@ test("leaving the site by link, redirect, form or new tab is refused, and the wa
 
 test("a map or video from another host is not loaded, and says so instead of leaving a hole that looks like a mistake of the site", async () => {
   const { ctx, page } = await open(browser, tiny, `${home}/map`);
+  assert.ok(await page.frames()[1]!.locator("body").isVisible());
   const [map, own] = await Promise.all(page.frames().slice(1).map((f) => f.locator("body").innerText()));
   assert.match(map!, /squint did not load/);
   assert.equal(own, "next page");
   assert.deepEqual([...embeds(page)], [new URL(away).host]);
   await ctx.close();
+});
+
+test("the notice about a page that was not loaded never hides the site's own content, but shows in a window laid over it", async () => {
+  const shown: boolean[] = [];
+  for (const path of ["/veil", "/veil-through", "/lightbox"]) {
+    const { ctx, page } = await open(browser, tiny, home + path);
+    shown.push(await page.frames()[1]!.locator("body").isVisible());
+    await ctx.close();
+  }
+  assert.deepEqual(shown, [false, false, true]);
 });
 
 test("a panel that scrolls inside itself is photographed further down, and what is left out is said", async () => {

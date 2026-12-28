@@ -135,6 +135,22 @@ export function scrollMain({ y, W, H }: { y: number | null; W: number; H: number
   return { top: main.scrollTop, view: main === root ? H : main.clientHeight, full: main.scrollHeight, others };
 }
 
+/** Does this frame lie on something of the page that would show through it? */
+export function coversContent(f: Element): boolean {
+  const a = f.getBoundingClientRect(), clear = (e: Element) => /^(transparent|rgba\(.*, 0\))$/.test(getComputedStyle(e).backgroundColor);
+  if (!clear(f)) return false;
+  return [...document.querySelectorAll("body *")].some((e) => {
+    if (e === f || e.contains(f) || !(e.matches("img,svg,canvas,video,button,input,select,textarea") || [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent!.trim()))) return false;
+    const r = e.getBoundingClientRect(), left = Math.max(a.left, r.left, 0), right = Math.min(a.right, r.right, innerWidth), top = Math.max(a.top, r.top, 0), bottom = Math.min(a.bottom, r.bottom, innerHeight);
+    if (right - left < 3 || bottom - top < 3) return false;
+    const stack = document.elementsFromPoint((left + right) / 2, (top + bottom) / 2), under = stack.indexOf(e), at = stack.indexOf(f);
+    if (under < 0) return false;
+    // Presses go through such a frame, so the stack leaves it out.
+    if (getComputedStyle(f).pointerEvents === "none") return true;
+    return at >= 0 && at < under && !stack.slice(at + 1, under).some((p) => p.contains(f) && !clear(p));
+  });
+}
+
 export const pendingImages = ({ W, H }: { W: number; H: number }): number => [...document.images].filter((i) => {
   const r = i.getBoundingClientRect();
   return !i.complete && r.width > 0 && r.bottom > 0 && r.top < H && r.right > 0 && r.left < W;

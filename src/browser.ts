@@ -4,7 +4,7 @@ import { chromium, webkit, type Browser, type BrowserContext, type Page, type Re
 import { codeFault, loadFault, sameSite, type Fault } from "./faults.ts";
 import { count as plural, output, quote, t } from "./lang.ts";
 import { locate, patiently, renamed, sizeNames } from "./locate.ts";
-import { audit, countCalls, listControls, markControl, measure, pendingImages, scrollMain } from "./page-scripts.ts";
+import { audit, countCalls, coversContent, listControls, markControl, measure, pendingImages, scrollMain } from "./page-scripts.ts";
 import type { Act, Box, Size, Tile } from "./types.ts";
 
 export const MAX_TILES = 6;
@@ -89,14 +89,24 @@ const COUNTER = /\b(track|tracking|telemetry|metrics?|collect|beacon|funnel|even
 /** Development servers use a socket to reload the page after an edit. The site itself does not need it. */
 const RELOADER = /webpack-hmr|__webpack|livereload|^wss?:\/\/[^/]+\/\?token=/;
 const inFlight = new WeakMap<Page, Map<Request, "asked" | "answering">>();
-type Log = { faults: Fault[]; embeds: Set<string>; refused: boolean; socket: boolean; visiting: boolean; touch: boolean;
+type Log = { faults: Fault[]; embeds: Set<string>; endless: Set<string>; refused: boolean; socket: boolean; visiting: boolean; touch: boolean;
   /** How often a missing control was looked for under another name. */
   asked: number };
 const logs = new WeakMap<Page, Log>();
 /** Hosts of pages inside the page (maps, videos) that were not loaded, because squint stays on one host. */
 export const embeds = (page: Page): Set<string> => logs.get(page)!.embeds;
+/** Addresses whose answer began but did not end while a screen was waited for. */
+export const endless = (page: Page): Set<string> => logs.get(page)!.endless;
 /** Left empty, such a frame looks like something the site has broken. */
-const placeholder = (host: string) => `<!doctype html><meta charset="utf-8"><body style="margin:0;height:100vh;display:grid;place-content:center;text-align:center;background:#e4e4e4;color:#333;font:14px/1.4 sans-serif;overflow:hidden">${t(`squint did not load this embedded page from ${host}`, `squint 没有加载这个来自 ${host} 的嵌入页面`)}`;
+const placeholder = (host: string) => `<!doctype html><meta charset="utf-8"><style>html.shown{background:#e4e4e4}html.shown body{visibility:visible!important}</style><body style="margin:0;height:100vh;display:grid;place-content:center;text-align:center;visibility:hidden;color:#333;font:14px/1.4 sans-serif;overflow:hidden">${t(`squint did not load this embedded page from ${host}`, `squint 没有加载这个来自 ${host} 的嵌入页面`)}`;
+/** Shows the notice, except in a see-through frame that lies on the site's own content: there it would hide what is to be looked at. */
+async function labelEmbeds(page: Page): Promise<void> {
+  if (!logs.get(page)?.embeds.size) return;
+  await Promise.all(page.frames().filter((f) => f.parentFrame() && embeds(page).has(URL.parse(f.url())?.host ?? "")).map(async (f) => {
+    const lies = await (await f.frameElement()).evaluate(coversContent);
+    await f.evaluate((show) => { document.documentElement.classList.toggle("shown", show); }, !lies);
+  }).map((p) => p.catch(() => {})));
+}
 /** Has squint refused a write that this site may have needed? */
 export const doubt = (page: Page): boolean => logs.get(page)!.refused;
 export const refusedSocket = (page: Page): boolean => logs.get(page)!.socket;
@@ -111,7 +121,7 @@ export async function open(browser: Browser, size: Size, home: string, dpr = siz
     // The filter below does not see what a service worker or a shared worker sends.
     serviceWorkers: "block",
   });
-  const log: Log = { faults: [], embeds: new Set(), refused: false, socket: false, visiting: false, touch: size.mobile, asked: 0 }, refused = new WeakSet<object>();
+  const log: Log = { faults: [], embeds: new Set(), endless: new Set(), refused: false, socket: false, visiting: false, touch: size.mobile, asked: 0 }, refused = new WeakSet<object>();
   try {
     await ctx.route("**/*", (r) => {
       const q = r.request();
@@ -198,9 +208,10 @@ export async function settle(page: Page, maxLoad = 8000, maxMove = 2800): Promis
   }
   // An answer that began and never ends is a live feed. Waited for each time, it would pass every screen off as unfinished.
   if (quiet < 2 && busy) {
-    for (const [q, state] of busy) if (state === "answering" && ["fetch", "xhr"].includes(q.resourceType())) busy.delete(q);
+    for (const [q, state] of busy) if (state === "answering" && ["fetch", "xhr"].includes(q.resourceType())) { busy.delete(q); endless(page).add(new URL(q.url()).pathname); }
     if (!busy.size && !(await pictures())) quiet = 2;
   }
+  await labelEmbeds(page);
   let last = "";
   for (const end = Date.now() + maxMove; Date.now() < end; ) {
     const h = createHash("md5").update(await page.screenshot({ scale: "css" })).digest("hex");
@@ -308,7 +319,11 @@ async function press(page: Page, act: Exclude<Act, { do: "goto" | "wait" }>): Pr
   }
 }
 
-export const scrollTo = async (page: Page, y: number | null) => page.evaluate(scrollMain, { y, ...(await view(page)) });
+export const scrollTo = async (page: Page, y: number | null) => {
+  const at = await page.evaluate(scrollMain, { y, ...(await view(page)) });
+  await labelEmbeds(page);
+  return at;
+};
 
 /** Screenfuls of a long page that are measured without being photographed. */
 const SURVEY = 40;

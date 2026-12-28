@@ -1,13 +1,13 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Browser, Page } from "playwright-core";
-import { ActError, embeds, open, perform, photograph, scrollTo, takeFaults, type Settled } from "./browser.ts";
+import { ActError, embeds, endless, open, perform, photograph, scrollTo, takeFaults, type Settled } from "./browser.ts";
 import type { Seen } from "./faults.ts";
 import { quote, t } from "./lang.ts";
 import { watchPress } from "./press.ts";
 import type { Finding, Shot, Size, Stop, Walk } from "./types.ts";
 
-export type Replay = { shots: Shot[]; blocked: Finding[]; stoppedAt: string | null; missed: number; faults: Seen[]; silent: Finding[]; ours: string[]; embeds: string[] };
+export type Replay = { shots: Shot[]; blocked: Finding[]; stoppedAt: string | null; missed: number; faults: Seen[]; silent: Finding[]; ours: string[]; embeds: string[]; endless: string[] };
 
 type Travel = { at: (i: number, stop: Stop, state: Settled) => Promise<void>; broke?: (i: number, stop: Stop, e: unknown) => Promise<void>;
   /** Stands around every action, which it has to carry out itself. */
@@ -41,7 +41,7 @@ export async function replay(browser: Browser, walk: Walk, size: Size, dir: stri
   const shots: Shot[] = [], blocked: Finding[] = [], faults: Seen[] = [], silent: Finding[] = [], ours: string[] = [], tried = new Set<string>();
   const blank = watch ? await browser.newPage() : null;
   const collect = (stop: number) => faults.push(...takeFaults(page).map((f) => ({ ...f, stop })));
-  let stoppedAt: string | null = null, inside: string[] = [];
+  let stoppedAt: string | null = null, inside: string[] = [], feeds: string[] = [];
   try {
     await travel(page, walk, settled, {
       at: async (i, stop, state) => {
@@ -71,8 +71,9 @@ export async function replay(browser: Browser, walk: Walk, size: Size, dir: stri
     });
     collect(walk.stops.length - 1);
     inside = [...embeds(page)];
+    feeds = [...endless(page)];
   } finally { await ctx.close(); await blank?.close(); }
-  return { shots, blocked, faults, silent, ours, embeds: inside, stoppedAt, missed: walk.stops.filter((s) => s.capture).length - shots.length };
+  return { shots, blocked, faults, silent, ours, embeds: inside, endless: feeds, stoppedAt, missed: walk.stops.filter((s) => s.capture).length - shots.length };
 }
 
 async function blockedFinding(page: Page, walk: Walk, size: Size, i: number, e: ActError, dir: string): Promise<Finding> {

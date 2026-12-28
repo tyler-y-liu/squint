@@ -198,12 +198,14 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
     // Nobody judges these, so the owner's list is applied here, by the address or the message.
     const meant = (g: Finding[]) => accepted.some((a) => g.some((f) => f.about && a.includes(f.about)));
     const sure = faults.filter((g) => !meant(g)), intended = faults.filter(meant).flat();
-    // From here on the result always holds what is known so far, in case the run is stopped.
+    // From here on the result holds what is known so far, in case the run is stopped.
     r.issues = sure.map((g) => ({ title: g[0]!.title, severity: g[0]!.severity, findings: g }));
     unsure.forEach(gap);
     for (const p of replays) for (const o of p.ours) gap(t(`did nothing when pressed, but squint had refused to let the site save or connect, which may be why: ${o}`, `按了没反应，但 squint 之前拦过这个站的保存或连接，可能是这个原因：${o}`));
     const inside = [...new Set(replays.flatMap((p) => p.embeds))];
     if (inside.length) gap(t(`squint stays on one host, so embedded pages from elsewhere were not loaded or looked at: ${inside.join(", ")}`, `squint 不离开这个站，所以没加载、也没看嵌在里面的外站页面：${inside.join("、")}`));
+    const feeds = [...new Set(replays.flatMap((p) => p.endless))];
+    if (feeds.length) gap(t(`still answering after 8 seconds, so taken for a live feed and not waited for; what depends on it may be missing from the photos: ${feeds.join(", ")}`, `8 秒后还没答完，当成实时数据流没有再等；靠它显示的内容可能没拍到：${feeds.join("、")}`));
     const refs = replays.find((p) => p.size === ref)?.shots ?? [];
     const shots = replays.flatMap((p) => p.shots);
     r.measured = tally(shots);
@@ -233,6 +235,10 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
 
     const undone = (why: string) => { complete = false; gap(why); };
     const states = before && await revisit(before.run, before.root, shots, undone);
+    // If a control cannot be pressed on the reference device either, the replay broke, not the layout.
+    const refBlocked = new Set(replays.find((p) => p.size === ref)?.blocked.map((b) => b.stop));
+    const noticed = [...(values["only-old"] ? [] : shots.flatMap((s) => droppedBelow(s, refOf(s)))), ...replays.filter((p) => p.size !== ref).flatMap((p) => p.blocked).filter((b) => !refBlocked.has(b.stop)), ...replays.flatMap((p) => p.silent)];
+    r.unchecked = [...noticed];
     const seen = await pool(chosen, 4, async (s) => {
       if (gone(0.65)) throw new OverBudget();
       const own = await look(s, refOf(s), s.size === ref.name);
@@ -240,9 +246,7 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
       r.unchecked.push(...own);
       return own;
     }, (s, e) => { complete = false; gap(t(`${s.size} ${quote(s.screen)} could not be looked at: ${e}`, `${s.size}「${s.screen}」没看成：${e}`)); });
-    // If a control cannot be pressed on the reference device either, the replay broke, not the layout.
-    const refBlocked = new Set(replays.find((p) => p.size === ref)?.blocked.map((b) => b.stop));
-    const found = [...seen.flat(), ...(values["only-old"] ? [] : shots.flatMap((s) => droppedBelow(s, refOf(s)))), ...replays.filter((p) => p.size !== ref).flatMap((p) => p.blocked).filter((b) => !refBlocked.has(b.stop)), ...replays.flatMap((p) => p.silent)];
+    const found = [...seen.flat(), ...noticed];
     [...found, ...sure.flat(), ...intended].forEach((f, i) => (f.id = `${site}-${i + 1}`));
     say(`${found.length} candidates${sure.length ? `, and ${sure.length} errors reported by the browser` : ""}`);
 

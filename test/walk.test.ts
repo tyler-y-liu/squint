@@ -20,7 +20,7 @@ chmodSync(stub, 0o755);
 process.env.SQUINT_CLAUDE = stub;
 const { launch, open, perform } = await import("../src/browser.ts");
 const { explore } = await import("../src/explore.ts");
-const { travel } = await import("../src/replay.ts");
+const { replay, travel } = await import("../src/replay.ts");
 const { REFERENCE, sizeOf } = await import("../src/sizes.ts");
 
 const model = (think: number, ...replies: (object | null)[]) => { writeFileSync(count, "0"); writeFileSync(script, JSON.stringify({ think, replies })); };
@@ -150,6 +150,8 @@ test("a site with a live feed that never ends is photographed beyond its first s
   model(0, step(0), step(0), { screen: "x", turn: false, do: "done" });
   const walk = await explore(browser, "s", `${home}/live`, 3, dir);
   assert.deepEqual(walk.stops.map((s) => s.capture), [true, true, true]);
+  // It might have been slow data after all, so the report has to name it.
+  assert.deepEqual((await replay(browser, walk, REFERENCE, dir)).endless, ["/feed"]);
 });
 
 test("when the model gives up half-way, the screens reached by then are kept, and the walk does not pass for whole", async () => {
