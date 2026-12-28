@@ -153,6 +153,23 @@ test("another model service can do the looking, even one that is busy at first, 
   } finally { api.close(); }
 });
 
+test("a model that leaves out whether the owner allows a report still gets its verdict counted", async () => {
+  const api = createServer(async (q, res) => {
+    let body = ""; for await (const d of q) body += d;
+    const schema: string = JSON.parse(body).messages[0].content;
+    const reply = schema.includes('"findings"') ? { findings: [{ title: "t", detail: "d", severity: "ugly", tile: 0, box: [0, 0, 50, 50] }] } : schema.includes('"verdicts"') ? { verdicts: [{ n: 0, sameScreen: true, real: true, reason: "r", severity: "ugly" }] } : { groups: [] };
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(reply) } }] }));
+  });
+  await new Promise<void>((r) => api.listen(0, "127.0.0.1", r));
+  const out = join(dir, "leaves-out"), list = join(dir, "leaves-out.txt");
+  writeFileSync(list, "The clock floats on purpose");
+  try {
+    const r = await squint(["run", `m=${home}`, "--walk", walk, "--sizes", "tiny", "--ignore", list, "--out", out], "", "", { SQUINT_API_URL: `http://127.0.0.1:${(api.address() as AddressInfo).port}/v1`, SQUINT_MODEL: "eyes" });
+    const json = JSON.parse(readFileSync(join(out, "m.json"), "utf8")) as SiteRun;
+    assert.deepEqual([r.code, json.issues.length, json.unchecked.length], [0, 2, 0], r.out);
+  } finally { api.close(); }
+});
+
 test("results never overwrite the saved sign-in", async () => {
   const file = join(dir, "m.json");
   writeFileSync(file, "{}");
