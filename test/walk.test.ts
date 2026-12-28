@@ -8,13 +8,13 @@ import { after, before, test } from "node:test";
 import type { Browser } from "playwright-core";
 import type { Act, Walk } from "../src/types.ts";
 
-// Stands in for the model: thinks for a moment, then gives the next line of the script. The address of the program is read on import.
+// Stands in for the model: thinks for a moment, then gives the next line of the script, or fails where that is null. The address of the program is read on import.
 const dir = mkdtempSync(join(tmpdir(), "squint-walk-")), stub = join(dir, "claude"), script = join(dir, "script.json"), count = join(dir, "count");
 writeFileSync(stub, `#!/usr/bin/env node
 const fs = require("fs"); process.stdin.resume().on("end", () => {
   const n = +fs.readFileSync(${JSON.stringify(count)}, "utf8"), { think, replies } = JSON.parse(fs.readFileSync(${JSON.stringify(script)}, "utf8"));
   fs.writeFileSync(${JSON.stringify(count)}, String(n + 1));
-  setTimeout(() => console.log(JSON.stringify({ structured_output: replies[Math.min(n, replies.length - 1)], total_cost_usd: 0 })), think);
+  setTimeout(() => console.log(JSON.stringify({ structured_output: replies[Math.min(n, replies.length - 1)] ?? undefined, result: "usage limit reached", total_cost_usd: 0 })), think);
 });`);
 chmodSync(stub, 0o755);
 process.env.SQUINT_CLAUDE = stub;
@@ -23,7 +23,7 @@ const { explore } = await import("../src/explore.ts");
 const { travel } = await import("../src/replay.ts");
 const { REFERENCE, sizeOf } = await import("../src/sizes.ts");
 
-const model = (think: number, ...replies: object[]) => { writeFileSync(count, "0"); writeFileSync(script, JSON.stringify({ think, replies })); };
+const model = (think: number, ...replies: (object | null)[]) => { writeFileSync(count, "0"); writeFileSync(script, JSON.stringify({ think, replies })); };
 const step = (index: number, more: object = {}) => ({ screen: "x", turn: false, do: "click", index, ...more });
 let browser: Browser, site: Server, home = "";
 
@@ -150,4 +150,13 @@ test("a site with a live feed that never ends is photographed beyond its first s
   model(0, step(0), step(0), { screen: "x", turn: false, do: "done" });
   const walk = await explore(browser, "s", `${home}/live`, 3, dir);
   assert.deepEqual(walk.stops.map((s) => s.capture), [true, true, true]);
+});
+
+test("when the model gives up half-way, the screens reached by then are kept, and the walk does not pass for whole", async () => {
+  model(0, step(0), null);
+  const walk = await explore(browser, "s", `${home}/level`, 9, dir);
+  assert.deepEqual([walk.stops.length, walk.cut], [1, true]);
+  assert.match(walk.notes.join(), /broke off after 1 step,.*usage limit reached/);
+  model(0, null);
+  await assert.rejects(explore(browser, "s", `${home}/level`, 9, dir), /usage limit reached/);
 });

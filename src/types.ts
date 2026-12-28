@@ -33,6 +33,8 @@ export type Walk = { site: string; url: string; sideways: boolean; stops: Stop[]
   locale?: string;
   /** What the names and notes are written in. Both are missing in walks from before there was a choice: Chinese, zh-HK. */
   lang?: "en" | "zh";
+  /** Something went wrong half-way, so the run cannot pass for complete. */
+  cut?: true;
 };
 
 export type Hint = { kind: string; el: string; detail: string };

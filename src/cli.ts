@@ -141,7 +141,7 @@ function saved(file: string, site: string, url: string): Walk {
   output.locale = values.locale ?? old.locale ?? LOCALE.zh;
   const notes = old.notes.length && lang !== output.lang
     ? [t(`this walk was recorded in another language; what it did not reach is in the notes of ${file}`, `这条路线是用另一种语言录的，它没走到的地方写在 ${file} 的 notes 里`)] : old.notes;
-  return { ...old, site, url, locale: output.locale, lang, notes };
+  return { ...old, cut: undefined, site, url, locale: output.locale, lang, notes };
 }
 
 async function run(site: string, url: string, out: string, before?: Before): Promise<number> {
@@ -167,6 +167,7 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
       : await explore(browser, site, url, steps, dir);
     writeFileSync(join(dir, "walk.json"), JSON.stringify(walk, null, 1));
     walk.notes.forEach(gap);
+    if (walk.cut) complete = false;
     r.sideways = walk.sideways;
     const captured = walk.stops.filter((s) => s.capture);
     say(`walked ${captured.length} screens: ${captured.map((s) => s.screen).join(" / ")}`);

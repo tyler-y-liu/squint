@@ -69,7 +69,7 @@ export async function explore(browser: Browser, site: string, url: string, steps
   const stops: Stop[] = [];
   const history: string[] = [], notes: string[] = [];
   let state: Settled = "still";
-  let note = "", acted = false;
+  let note = "", acted = false, cut: true | undefined;
   try {
     for (let i = 0; i < steps; i++) {
       if (gone(0.25)) { notes.push(t(`the walk was cut short after ${i} steps to stay below $${budget.usd}`, `为了不超过 $${budget.usd}，走了 ${i} 步就停了`)); break; }
@@ -133,6 +133,11 @@ export async function explore(browser: Browser, site: string, url: string, steps
         note = `The last action failed: ${e instanceof Error ? e.message : e}. Choose something else.`;
       }
     }
+  } catch (e) {
+    // The screens reached so far are worth looking at; without any there is nothing to go on with.
+    if (!stops.some((s) => s.capture)) throw e;
+    cut = true;
+    notes.push(t(`the walk broke off after ${count(stops.length, "step")}, so what comes later was not looked at: ${e instanceof Error ? e.message : e}`, `走了 ${stops.length} 步就断了，后面的没看：${e instanceof Error ? e.message : e}`));
   } finally { await blank.close(); await ctx.close(); }
   const captured = stops.filter((s) => s.capture).length;
   if (captured < 3) notes.push(t(`only ${count(captured, "screen")} reached; nothing beyond was looked at`, `只走到 ${captured} 个画面，后面的内容没看`));
@@ -141,5 +146,5 @@ export async function explore(browser: Browser, site: string, url: string, steps
     const names = missed.slice(0, 12).map((n) => quote(n.slice(0, output.lang === "zh" ? 14 : 30))).join(t(", ", "")) + (missed.length > 12 ? "…" : "");
     notes.push(t(`${count(missed.length, "button or link", "buttons or links")} never pressed, so what they open was not looked at: ${names}`, `有 ${missed.length} 个按钮或链接没按过，后面的画面没看：${names}`));
   }
-  return { site, url, sideways, stops, notes, locale: output.locale, lang: output.lang };
+  return { site, url, sideways, stops, notes, locale: output.locale, lang: output.lang, cut };
 }
