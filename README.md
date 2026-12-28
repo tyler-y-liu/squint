@@ -156,7 +156,7 @@ Read these numbers with care:
 ## Limits
 
 - Of a page longer than six screenfuls, six are looked at: the first four, and the two that measure worst. Up to 40 are measured.
-- Of a screen with more than 80 buttons and links, the walk can choose only among the first 80. The report says how many others there were.
+- Of a screen with more than 80 buttons and links, the walk can choose only among the first 80. The report names the others, except those that share a name with one it could choose.
 - Pages embedded from another host, such as a map or a video, are not loaded. A grey area takes their place, and the report names the hosts.
 - Anything that needs saving to a server will fail, because writes are refused.
 - It emulates phones and tablets in Chromium. `--also safari` uses WebKit, which is close to Safari but not the same as an iPhone. It needs `npx playwright-core@1.64.0 install webkit` once.
