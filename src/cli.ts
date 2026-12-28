@@ -92,7 +92,8 @@ if (values.ignore !== undefined) {
 /** An earlier run that is to be repeated. */
 type Before = { run: SiteRun; file: string; root: string };
 
-if (command === "run" && positionals.length > 2) stop(`squint run takes one site at a time; left over: ${positionals.slice(2).join(" ")}. To have several sites in one report, run them one after another with the same --out.`);
+const extra = positionals.slice(command === "recheck" ? 3 : 2).join(" ");
+if ((command === "run" || command === "recheck") && extra) stop(`squint ${command} takes one site at a time; left over: ${extra}. To have several sites in one report, run them one after another with the same --out.`);
 
 const named = (site: string): string => /^[\w-]+=https?:\/\//.test(site) ? site
   : stop(/^https?:\/\//.test(site) ? `the site needs a name, which the results are called after: mysite=${site}`
@@ -186,7 +187,7 @@ async function run(site: string, url: string, out: string, again?: Walk, before?
   };
   const sayOld = () => {
     if (!r.since) return;
-    say(`of ${before!.run.issues.length} earlier problems: ${r.since.fixed.length} fixed, ${r.since.still.length} still there, ${r.since.unclear.length} unclear; ${r.issues.filter((i) => i.since === "new").length} new`);
+    say(`of ${before!.run.issues.length} earlier problems: ${r.since.fixed.length} fixed, ${r.since.still.length} still there, ${r.since.unclear.length} unclear; ${!r.failed && r.issues.every((i) => i.since) ? `${r.issues.filter((i) => i.since === "new").length} new` : "which ones are new is not known"}`);
     for (const k of ["fixed", "still", "unclear"] as const) for (const p of r.since[k]) console.log(`  ${k}: ${p.title}${p.why ? ` - ${p.why}` : ""}`);
   };
   const browser = await launch(true, false);

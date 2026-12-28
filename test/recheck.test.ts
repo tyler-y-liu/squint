@@ -52,6 +52,20 @@ test("a recheck stopped with Ctrl-C keeps what it had compared, and calls nothin
   assert.match(late.said, /of 3 earlier problems: 2 fixed/);
   assert.deepEqual([early.since!.fixed.length, early.since!.unclear.length], [0, 3], early.said);
   assert.match(early.md, /stopped before this was compared/);
+  assert.doesNotMatch(late.said, /\b0 new/);
+  assert.equal((await squint(["recheck", file, `a=${home}`, `b=${home}`])).code, 2);
+});
+
+test("while it is not known which of today's problems are old ones, nothing is called fixed on a screen where one was found", async () => {
+  const old = await run("unpaired", "", home, "--sizes", "tiny"), file = join(old.dir, "m.json");
+  const read = (out: string) => (JSON.parse(readFileSync(join(out, "m.json"), "utf8")) as SiteRun).since!;
+  const failed = join(dir, "pairs-failed"), stopped = join(dir, "pairs-stopped"), asked = join(dir, "pairs-asked");
+  const p = spawn(process.execPath, ["src/cli.ts", "recheck", file, "--out", stopped], { env: { ...process.env, SQUINT_CLAUDE: stub, HANG: "pairs", ASKED: asked } });
+  const ended = new Promise((r) => p.on("close", r));
+  const watch = setInterval(() => { if (existsSync(asked) && readFileSync(asked, "utf8").includes('"earlier"')) { clearInterval(watch); p.kill("SIGINT"); } }, 50);
+  await squint(["recheck", file, "--out", failed], "pairs");
+  assert.equal(await ended, 130);
+  for (const since of [read(failed), read(stopped)]) assert.deepEqual([since.fixed.length, since.unclear.length], [0, 2]);
 });
 
 test("an old problem on a screen that was not reached is unclear, never fixed", async () => {

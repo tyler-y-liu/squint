@@ -75,10 +75,10 @@ export async function revisit(old: SiteRun, oldRoot: string, shots: Shot[], stat
 }
 
 /**
- * Sorts the old problems into fixed, still there and unclear. `known`: today's problems that are old ones.
+ * Sorts the old problems into fixed, still there and unclear. `known`: today's problems that are old ones, missing when that was not found out.
  * `whole`: the sizes at which the whole walk was repeated. Only where an error was seen before does its absence mean that it is gone. `doubtful`: what today's run noticed but did not count.
  */
-export function sortOld(old: SiteRun, file: string, states: Map<Finding, State>, issues: Issue[], whole: Set<string>, doubtful: string[], known = new Map<Issue, Issue>()): Since {
+export function sortOld(old: SiteRun, file: string, states: Map<Finding, State>, issues: Issue[], whole: Set<string>, doubtful: string[], known?: Map<Issue, Issue>): Since {
   const noticed = old.issues.flatMap((i) => i.findings).filter((f) => f.source === "press" || f.source === "browser");
   for (const f of noticed) {
     const what = f.title.match(/[“「](.+?)[”」]/)?.[0] ?? f.title;
@@ -89,14 +89,17 @@ export function sortOld(old: SiteRun, file: string, states: Map<Finding, State>,
       : looked ? { state: "fixed", why: t("It did not come up again.", "这次没再出现。") }
       : { state: "unclear", why: t("The walk was not repeated to the end at any size it was seen at.", "见过它的那些尺寸，这次都没走完。") });
   }
-  const again = new Set(known.values()), out: Since = { file, fixed: [], still: [], unclear: [] };
+  const again = new Set(known?.values()), out: Since = { file, fixed: [], still: [], unclear: [] };
   for (const i of old.issues) {
     const own = i.findings.map((f) => states.get(f) ?? { state: "unclear" as const, why: t("The run stopped before this was compared.", "还没比到这一条就停了。") });
     const left = own.find((s) => s.state === "still"), open = own.find((s) => s.state === "unclear");
     const past = (why: string): Past => ({ title: i.title, severity: i.severity, findings: i.findings, why });
     // Found again by someone who had not heard of it: that outweighs a comparison of photos.
+    // Without the pairs, one of today's problems on that screen may well be this one.
+    const maybe = !known && i.findings.some((f) => issues.some((x) => x.findings.some((y) => y.size === f.size && y.stop === f.stop)));
     if (left || again.has(i)) out.still.push(past(left?.why || t("Today's run found it again.", "这次又查到了。")));
     else if (open) out.unclear.push(past(open.why));
+    else if (maybe) out.unclear.push(past(t("It looked gone, but a problem was found on the same screen today, and whether it is this one was not found out.", "对比照片像是没了，但今天在同一个画面又查到问题，没分清是不是这一条。")));
     else out.fixed.push(past(own[0]?.why ?? ""));
   }
   return out;
