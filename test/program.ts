@@ -16,6 +16,7 @@ if (process.env.ASKED) require("node:fs").appendFileSync(process.env.ASKED, s + 
 process.stdin.on("data", (d) => (n += d)).on("end", () => {
   const stage = s.includes('"findings"') ? "look" : s.includes('"gone"') ? "compare" : s.includes('"verdicts"') ? "confirm" : s.includes('"earlier"') ? "pairs" : "merge";
   if (process.env.TOLD) require("node:fs").appendFileSync(process.env.TOLD, n);
+  if (process.env.HANG === stage) return void setTimeout(() => {}, 5000);
   const reply = { look: { findings: [{ title: "t", detail: "d", severity: "blocks", tile: 7, box: [0, 0, 50, 50] }] },
     confirm: { verdicts: [{ n: 0, sameScreen: process.env.FAIL !== "screen", real: true, reason: "r", severity: "ugly" }] }, merge: { groups: [] },
     compare: { verdicts: [{ n: 0, sameScreen: true, gone: true, reason: "g" }] }, pairs: { same: process.env.AGAIN ? [{ today: 0, earlier: 0 }] : [] } }[stage];

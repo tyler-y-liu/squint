@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -6,7 +7,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import type { SiteRun } from "../src/cli.ts";
 import { render } from "../src/report.ts";
-import { dir, home, run, server, squint, walk } from "./program.ts";
+import { dir, home, run, server, squint, stub, walk } from "./program.ts";
 
 after(() => server.close());
 
@@ -26,6 +27,18 @@ test("when the model answers nothing, the run fails and the report does not clai
   assert.deepEqual([r.json.inspected, r.json.photographed, r.json.gaps.length], [0, 7, 7]);
   await squint(["report", r.dir]);
   assert.match(readFileSync(join(r.dir, "report.html"), "utf8"), /Looked at 0 photographed screens \(of 7;/);
+});
+
+test("a run stopped with Ctrl-C reports what it had seen by then, and says that it was stopped", async () => {
+  const out = join(dir, "stopped");
+  const p = spawn(process.execPath, ["src/cli.ts", "run", `m=${home}`, "--walk", walk, "--sizes", "tiny", "--out", out], { env: { ...process.env, SQUINT_CLAUDE: stub, HANG: "confirm" } });
+  const ended = new Promise((r) => p.on("close", r));
+  let said = "";
+  p.stdout.on("data", (d) => { said += d; if (/candidates/.test(d)) p.kill("SIGINT"); });
+  assert.equal(await ended, 130, said);
+  const j = JSON.parse(readFileSync(join(out, "m.json"), "utf8")) as SiteRun, page = readFileSync(join(out, "report.html"), "utf8");
+  assert.deepEqual([j.failed, j.inspected, j.unchecked.length], ["interrupted", 2, 2]);
+  assert.match(page, /no second look: small phone 320×568 “home”: t/);
 });
 
 test("confirmed problems survive a failed grouping step", async () => {

@@ -12,12 +12,16 @@ export const MAX_TILES = 6;
 /** Set once from the command line. `state`: a saved sign-in. `posts`: host and path of addresses that may be posted to, for sites that also read that way. */
 export const access: { state?: string; posts: string[] } = { posts: [] };
 
-export async function launch(headless = true): Promise<Browser> {
-  try { return await chromium.launch({ headless }); }
+/** For a caller that answers Ctrl-C itself. */
+const OWN = { handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false };
+
+export async function launch(headless = true, signals = true): Promise<Browser> {
+  const options = { headless, ...(signals ? {} : OWN) };
+  try { return await chromium.launch(options); }
   catch (e) {
     if (!String(e).includes("Executable doesn't exist")) throw e;
     // Most people have Chrome already, which saves them a download.
-    try { return await chromium.launch({ headless, channel: "chrome" }); }
+    try { return await chromium.launch({ ...options, channel: "chrome" }); }
     catch (e) {
       if (!String(e).includes("is not found")) throw e;
       throw new Error("no browser found. Install Google Chrome, or run: npx playwright-core@1.64.0 install chromium");
@@ -27,7 +31,7 @@ export async function launch(headless = true): Promise<Browser> {
 
 /** Safari's engine, or as near to it as there is outside Apple's own devices. */
 export async function launchWebkit(): Promise<Browser> {
-  try { return await webkit.launch(); }
+  try { return await webkit.launch(OWN); }
   catch (e) {
     if (!String(e).includes("Executable doesn't exist")) throw e;
     throw new Error("Safari's engine is not installed. Run once: npx playwright-core@1.64.0 install webkit");

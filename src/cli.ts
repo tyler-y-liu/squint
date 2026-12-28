@@ -2,6 +2,7 @@
 import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { dirname, join, resolve } from "node:path";
+import { constants as osConstants } from "node:os";
 import { parseArgs } from "node:util";
 import { access, difference, launch, launchWebkit, login } from "./browser.ts";
 import { accepted, confirm } from "./confirm.ts";
@@ -148,7 +149,7 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
   const t0 = Date.now(), dir = join(out, site), file = join(out, `${site}.json`);
   const seconds = () => Math.round((Date.now() - t0) / 1000);
   const say = (m: string) => console.log(`[${site} ${seconds()}s] ${m}`);
-  const r: SiteRun = { site, url, issues: [], rejected: [], unchecked: [], gaps: [], inspected: 0, photographed: 0, seconds: 0, calls: 0, listUsd: 0, sideways: false, lang: output.lang, failed: t("stopped half-way", "没跑完") };
+  const r: SiteRun = { site, url, issues: [], rejected: [], unchecked: [], gaps: [], inspected: 0, photographed: 0, seconds: 0, calls: 0, listUsd: 0, sideways: false, lang: output.lang, failed: t("stopped half-way", "没跑完") }, halfway = r.failed;
   const gap = (m: string) => { if (r.gaps.includes(m)) return; r.gaps.push(m); say(`! ${m}`); };
   const save = () => writeFileSync(file, JSON.stringify({ ...r, seconds: seconds(), ...usage }, null, 1));
   mkdirSync(dir, { recursive: true });
@@ -156,7 +157,18 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
   rmSync(file, { force: true });
   save();
   let complete = true;
-  const browser = await launch();
+  const browser = await launch(true, false);
+  // Ten minutes of looking must not be lost to Ctrl-C or to a job that runs out of time. The browser goes down with the process.
+  const interrupted = (signal: NodeJS.Signals) => {
+    // The signal may also come when all is done and only the browser is still closing.
+    if (r.failed === halfway) r.failed = t("interrupted", "中途被停掉");
+    save();
+    say(`interrupted; ${r.issues.length} problems and ${r.unchecked.length} reports without a second look were known by then`);
+    report(out);
+    process.exit(128 + osConstants.signals[signal]);
+  };
+  const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  for (const s of SIGNALS) process.once(s, interrupted);
   let safari: Browser | undefined;
   const browserFor = (s: Size) => (s.webkit ? safari! : browser);
   try {
@@ -186,6 +198,8 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
     // Nobody judges these, so the owner's list is applied here, by the address or the message.
     const meant = (g: Finding[]) => accepted.some((a) => g.some((f) => f.about && a.includes(f.about)));
     const sure = faults.filter((g) => !meant(g)), intended = faults.filter(meant).flat();
+    // From here on the result always holds what is known so far, in case the run is stopped.
+    r.issues = sure.map((g) => ({ title: g[0]!.title, severity: g[0]!.severity, findings: g }));
     unsure.forEach(gap);
     for (const p of replays) for (const o of p.ours) gap(t(`did nothing when pressed, but squint had refused to let the site save or connect, which may be why: ${o}`, `按了没反应，但 squint 之前拦过这个站的保存或连接，可能是这个原因：${o}`));
     const inside = [...new Set(replays.flatMap((p) => p.embeds))];
@@ -219,26 +233,39 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
 
     const undone = (why: string) => { complete = false; gap(why); };
     const states = before && await revisit(before.run, before.root, shots, undone);
-    const seen = await pool(chosen, 4, (s) => { if (gone(0.65)) throw new OverBudget(); return look(s, refOf(s), s.size === ref.name); }, (s, e) => { complete = false; gap(t(`${s.size} ${quote(s.screen)} could not be looked at: ${e}`, `${s.size}「${s.screen}」没看成：${e}`)); });
-    r.inspected = seen.length;
+    const seen = await pool(chosen, 4, async (s) => {
+      if (gone(0.65)) throw new OverBudget();
+      const own = await look(s, refOf(s), s.size === ref.name);
+      r.inspected++;
+      r.unchecked.push(...own);
+      return own;
+    }, (s, e) => { complete = false; gap(t(`${s.size} ${quote(s.screen)} could not be looked at: ${e}`, `${s.size}「${s.screen}」没看成：${e}`)); });
     // If a control cannot be pressed on the reference device either, the replay broke, not the layout.
     const refBlocked = new Set(replays.find((p) => p.size === ref)?.blocked.map((b) => b.stop));
     const found = [...seen.flat(), ...(values["only-old"] ? [] : shots.flatMap((s) => droppedBelow(s, refOf(s)))), ...replays.filter((p) => p.size !== ref).flatMap((p) => p.blocked).filter((b) => !refBlocked.has(b.stop)), ...replays.flatMap((p) => p.silent)];
     [...found, ...sure.flat(), ...intended].forEach((f, i) => (f.id = `${site}-${i + 1}`));
     say(`${found.length} candidates${sure.length ? `, and ${sure.length} errors reported by the browser` : ""}`);
 
-    const checked = (await pool([...Map.groupBy(found, (f) => f.size)], 3, ([name, list]) =>
-      confirm(browserFor(sizeOf(name)), walk, sizeOf(name), list, (stop) => shots.find((s) => s.size === name && s.stop === stop), (stop) => refOf({ size: name, stop }), dir, out,
-        (g, e) => gap(t(`${name} ${quote(g[0]!.screen)}: no second look at ${g.length} of its reports: ${e}`, `${name}「${g[0]!.screen}」有 ${g.length} 条没复核成：${e}`))),
-      ([name], e) => gap(t(`size ${name} got no second look: ${e}`, `${name} 尺寸没复核成：${e}`)))).flat();
-    const byId = new Map(checked.map((f) => [f.id, f]));
-    const all = found.map((f) => byId.get(f.id) ?? { ...f, verdict: "unchecked" as const });
-    r.rejected = [...all.filter((f) => f.verdict === "not-real"), ...intended.map((f) => ({ ...f, verdict: "not-real" as const, reason: t("The owner says that this is on purpose.", "站主说这是故意的。") }))];
-    r.unchecked = all.filter((f) => f.verdict === "unchecked");
+    const byId = new Map<string, Finding>();
+    const sort = (): Finding[] => {
+      const all = found.map((f) => byId.get(f.id) ?? { ...f, verdict: "unchecked" as const });
+      r.rejected = [...all.filter((f) => f.verdict === "not-real"), ...intended.map((f) => ({ ...f, verdict: "not-real" as const, reason: t("The owner says that this is on purpose.", "站主说这是故意的。") }))];
+      r.unchecked = all.filter((f) => f.verdict === "unchecked");
+      // A missing picture may have been seen by the reviewer as well as reported by the browser.
+      const real = [...all.filter((f) => f.verdict === "real"), ...sure.flat()];
+      r.issues = assemble(real, []);
+      return real;
+    };
+    sort();
+    await pool([...Map.groupBy(found, (f) => f.size)], 3, async ([name, list]) => {
+      const checked = await confirm(browserFor(sizeOf(name)), walk, sizeOf(name), list, (stop) => shots.find((s) => s.size === name && s.stop === stop), (stop) => refOf({ size: name, stop }), dir, out,
+        (g, e) => gap(t(`${name} ${quote(g[0]!.screen)}: no second look at ${g.length} of its reports: ${e}`, `${name}「${g[0]!.screen}」有 ${g.length} 条没复核成：${e}`)));
+      for (const f of checked) byId.set(f.id, f);
+      sort();
+    }, ([name], e) => gap(t(`size ${name} got no second look: ${e}`, `${name} 尺寸没复核成：${e}`)));
+    const real = sort();
     if (r.unchecked.length) complete = false;
-    // A missing picture may have been seen by the reviewer as well as reported by the browser.
-    const real = [...all.filter((f) => f.verdict === "real"), ...sure.flat()];
-    r.issues = await merge(real).catch((e) => { gap(t(`could not be grouped, so one problem may be listed several times: ${e}`, `没能归类，同一个毛病可能重复列出：${e}`)); return assemble(real, []); });
+    r.issues = await merge(real).catch((e) => { gap(t(`could not be grouped, so one problem may be listed several times: ${e}`, `没能归类，同一个毛病可能重复列出：${e}`)); return r.issues; });
     if (before) {
       const whole = new Set(replays.filter((p) => !p.missed && !p.stoppedAt).map((p) => p.size.name)), doubtful = [...unsure, ...replays.flatMap((p) => p.ours), ...r.unchecked.map((f) => f.title)];
       r.since = await settleAccounts(before.run, before.file, states!, r.issues, whole, doubtful, undone);
@@ -250,6 +277,7 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
     save();
     await browser.close();
     await safari?.close();
+    for (const s of SIGNALS) process.off(s, interrupted);
   }
   if (r.failed) say(`FAILED: ${r.failed}`);
   say(`${r.failed ? "stopped" : "done"}: ${r.issues.length} issues, ${r.rejected.length} rejected, ${r.unchecked.length} unchecked, looked at ${r.inspected}/${r.photographed} screens, ${r.gaps.length} gaps, ${spent()}`);
