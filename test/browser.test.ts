@@ -31,6 +31,7 @@ before(async () => {
     "/signin": `<script>document.cookie="user=ann;path=/";localStorage.setItem("token","t1")</script>signed in`,
     "/account": `<h1></h1><a href="/logout">leave</a><a href="/wp.php?action=logout&n=1">leave by query</a><img src="/icons/logout.png"><script>document.querySelector("h1").textContent=document.cookie+" "+localStorage.getItem("token")</script>`,
     "/login": `<input placeholder="mail">`,
+    "/app": `<h1></h1><script>const show=()=>{if(location.hash==="#/old")location.replace("#/new");document.querySelector("h1").textContent=location.hash||"start"};show();onhashchange=show</script>`,
     "/form": `<input type="password">`,
     "/reads-by-post": `<script>for(const p of ["/graphql?q=1","/graphql-admin"])fetch(p,{method:"POST"})</script>`,
     "/writes": `<script>fetch("/w-fetch",{method:"POST"});navigator.sendBeacon("/w-beacon","x");new WebSocket(location.origin.replace("http","ws")+"/w-socket");new Worker("/w.js?worker");navigator.serviceWorker.register("/w.js?service").catch(()=>{});new SharedWorker("/w.js?shared")</script>`,
@@ -72,6 +73,18 @@ test("an address that does not exist leaves the walk where it was, not on a blan
   const { ctx, page } = await open(browser, REFERENCE, `${home}/next`);
   await assert.rejects(perform(page, { do: "goto", path: "/down" }, home), /503/);
   assert.equal(await page.locator("h1").innerText(), "next page");
+  await ctx.close();
+});
+
+test("a jump to another view of a one-page site arrives there, while an address that is down is still refused", async () => {
+  const { ctx, page } = await open(browser, REFERENCE, `${home}/app`);
+  // The last one is where the page already is.
+  for (const [path, view] of [["/app#/about", "#/about"], ["/app#/old", "#/new"], ["/app#/new", "#/new"]] as const) {
+    await perform(page, { do: "goto", path }, home);
+    assert.equal(await page.locator("h1").innerText(), view);
+  }
+  await assert.rejects(perform(page, { do: "goto", path: "/down#/about" }, home), /503/);
+  assert.equal(await page.locator("h1").innerText(), "#/new");
   await ctx.close();
 });
 

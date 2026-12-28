@@ -187,10 +187,12 @@ export async function open(browser: Browser, size: Size, home: string, dpr = siz
 
 /** An error page must never pass for the site: photographed, it would look like a clean result. */
 async function visit(page: Page, url: string): Promise<void> {
-  const log = logs.get(page)!;
+  const log = logs.get(page)!, bare = (u: string) => u.split("#")[0];
+  // Only the part after the # differs: the page stays and shows another view, so nothing is asked for and nothing answers.
+  const stays = url.includes("#") && bare(page.url()) === bare(url);
   log.visiting = true;
   const res = await page.goto(url, { waitUntil: "load", timeout: 25_000 }).finally(() => { log.visiting = false; });
-  if (!res?.ok()) throw new Error(`${url} answered ${res?.status() ?? "nothing"}`);
+  if (!res?.ok() && !(stays && !res)) throw new Error(`${url} answered ${res?.status() ?? "nothing"}`);
   if (new URL(page.url()).host !== new URL(url).host) throw new Error(`${url} leads to another host, ${new URL(page.url()).host}; start there instead`);
 }
 
