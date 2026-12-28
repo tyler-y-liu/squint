@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { chmodSync, writeFileSync } from "node:fs";
-import { chromium, webkit, type Browser, type BrowserContext, type Page } from "playwright-core";
+import { chromium, webkit, type Browser, type BrowserContext, type Page, type Request } from "playwright-core";
 import { codeFault, loadFault, sameSite, type Fault } from "./faults.ts";
 import { count as plural, output, quote, t } from "./lang.ts";
 import { locate, patiently, renamed, sizeNames } from "./locate.ts";
@@ -61,8 +61,12 @@ export async function login(browser: Browser, url: string, file: string, done: P
 export function allowed(method: string, isDocument: boolean, url: string, home: string): boolean {
   const { pathname, host } = new URL(url);
   if (method !== "GET" && method !== "HEAD" && !(method === "POST" && access.posts.includes(host + pathname))) return false;
-  return !isDocument || host === new URL(home).host;
+  return !isDocument || sameHost(url, home);
 }
+
+const sameHost = (url: string, home: string) => new URL(url).host === new URL(home).host;
+/** The browser cannot name the frame of a request that opens a new tab. */
+const isEmbedded = (q: Request): boolean => { try { return q.frame().parentFrame() !== null; } catch { return false; } };
 
 /** Signing out would end the session for every size still to come. A picture of the sign-out button does not. */
 function signsOut(type: string, url: string): boolean {
@@ -81,10 +85,14 @@ const COUNTER = /\b(track|tracking|telemetry|metrics?|collect|beacon|funnel|even
 /** Development servers use a socket to reload the page after an edit. The site itself does not need it. */
 const RELOADER = /webpack-hmr|__webpack|livereload|^wss?:\/\/[^/]+\/\?token=/;
 const inFlight = new WeakMap<Page, Set<object>>();
-type Log = { faults: Fault[]; refused: boolean; socket: boolean; visiting: boolean; touch: boolean;
+type Log = { faults: Fault[]; embeds: Set<string>; refused: boolean; socket: boolean; visiting: boolean; touch: boolean;
   /** How often a missing control was looked for under another name. */
   asked: number };
 const logs = new WeakMap<Page, Log>();
+/** Hosts of pages inside the page (maps, videos) that were not loaded, because squint stays on one host. */
+export const embeds = (page: Page): Set<string> => logs.get(page)!.embeds;
+/** Left empty, such a frame looks like something the site has broken. */
+const placeholder = (host: string) => `<!doctype html><meta charset="utf-8"><body style="margin:0;height:100vh;display:grid;place-content:center;text-align:center;background:#e4e4e4;color:#333;font:14px/1.4 sans-serif;overflow:hidden">${t(`squint did not load this embedded page from ${host}`, `squint 没有加载这个来自 ${host} 的嵌入页面`)}`;
 /** Has squint refused a write that this site may have needed? */
 export const doubt = (page: Page): boolean => logs.get(page)!.refused;
 export const refusedSocket = (page: Page): boolean => logs.get(page)!.socket;
@@ -99,11 +107,16 @@ export async function open(browser: Browser, size: Size, home: string, dpr = siz
     // The filter below does not see what a service worker or a shared worker sends.
     serviceWorkers: "block",
   });
-  const log: Log = { faults: [], refused: false, socket: false, visiting: false, touch: size.mobile, asked: 0 }, refused = new WeakSet<object>();
+  const log: Log = { faults: [], embeds: new Set(), refused: false, socket: false, visiting: false, touch: size.mobile, asked: 0 }, refused = new WeakSet<object>();
   try {
     await ctx.route("**/*", (r) => {
       const q = r.request();
       if (allowed(q.method(), q.resourceType() === "document", q.url(), home) && !signsOut(q.resourceType(), q.url())) return r.continue();
+      if (q.method() === "GET" && q.resourceType() === "document" && !sameHost(q.url(), home) && isEmbedded(q)) {
+        const { host } = new URL(q.url());
+        log.embeds.add(host);
+        return r.fulfill({ contentType: "text/html", body: placeholder(host) });
+      }
       refused.add(q);
       // A beacon is a report to the owner; the page does not wait for its answer.
       if (q.method() !== "GET" && q.method() !== "HEAD" && q.resourceType() !== "ping" && !COUNTER.test(new URL(q.url()).pathname) && sameSite(q.url(), home)) log.refused = true;

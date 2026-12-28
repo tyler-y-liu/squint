@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { Browser } from "playwright-core";
-import { access, ActError, difference, launch, login, open, perform, photograph } from "../src/browser.ts";
+import { access, ActError, difference, embeds, launch, login, open, perform, photograph } from "../src/browser.ts";
 import { CHANGED } from "../src/explore.ts";
 import { REFERENCE, TARGETS } from "../src/sizes.ts";
 import type { Act } from "../src/types.ts";
@@ -24,6 +24,7 @@ before(async () => {
   const pages: Record<string, string> = {
     "/": `<h1>home</h1><a href="/next">next</a><a href="${away}/">out</a><a href="/redirect">sly</a><a href="${away}/" target="_blank">out tab</a><a href="/next" target="_blank">next tab</a><form method="post" action="/save"><button>Save</button></form>`,
     "/next": "<h1>next page</h1>",
+    "/map": `<h1>find us</h1><iframe src="${away}/" width="300" height="200"></iframe><iframe src="/next" width="300" height="100"></iframe>`,
     "/signin": `<script>document.cookie="user=ann;path=/";localStorage.setItem("token","t1")</script>signed in`,
     "/account": `<h1></h1><a href="/logout">leave</a><a href="/wp.php?action=logout&n=1">leave by query</a><img src="/icons/logout.png"><script>document.querySelector("h1").textContent=document.cookie+" "+localStorage.getItem("token")</script>`,
     "/login": `<input placeholder="mail">`,
@@ -81,6 +82,15 @@ test("leaving the site by link, redirect, form or new tab is refused, and the wa
   assert.equal(await page.locator("h1").innerText(), "next page");
   await ctx.close();
   assert.deepEqual(writes, []);
+});
+
+test("a map or video from another host is not loaded, and says so instead of leaving a hole that looks like a mistake of the site", async () => {
+  const { ctx, page } = await open(browser, tiny, `${home}/map`);
+  const [map, own] = await Promise.all(page.frames().slice(1).map((f) => f.locator("body").innerText()));
+  assert.match(map!, /squint did not load/);
+  assert.equal(own, "next page");
+  assert.deepEqual([...embeds(page)], [new URL(away).host]);
+  await ctx.close();
 });
 
 test("a panel that scrolls inside itself is photographed further down, and what is left out is said", async () => {

@@ -187,6 +187,8 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
     const sure = faults.filter((g) => !meant(g)), intended = faults.filter(meant).flat();
     unsure.forEach(gap);
     for (const p of replays) for (const o of p.ours) gap(t(`did nothing when pressed, but squint had refused to let the site save or connect, which may be why: ${o}`, `按了没反应，但 squint 之前拦过这个站的保存或连接，可能是这个原因：${o}`));
+    const inside = [...new Set(replays.flatMap((p) => p.embeds))];
+    if (inside.length) gap(t(`squint stays on one host, so embedded pages from elsewhere were not loaded or looked at: ${inside.join(", ")}`, `squint 不离开这个站，所以没加载、也没看嵌在里面的外站页面：${inside.join("、")}`));
     const refs = replays.find((p) => p.size === ref)?.shots ?? [];
     const shots = replays.flatMap((p) => p.shots);
     r.measured = tally(shots);
