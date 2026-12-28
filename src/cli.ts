@@ -13,7 +13,7 @@ import { assemble, merge, type Issue } from "./merge.ts";
 import { budget, gone, misconfigured, OverBudget, spent, usage } from "./model.ts";
 import { lookalikes, tally, type Measured } from "./measured.ts";
 import { pool } from "./pool.ts";
-import { settleAccounts, type Since } from "./recheck.ts";
+import { revisit, settleAccounts, type Since } from "./recheck.ts";
 import { markdown, render } from "./report.ts";
 import { replay } from "./replay.ts";
 import { EXTRA_NAMES, NAMES, plan, sizeOf } from "./sizes.ts";
@@ -146,7 +146,7 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
   const seconds = () => Math.round((Date.now() - t0) / 1000);
   const say = (m: string) => console.log(`[${site} ${seconds()}s] ${m}`);
   const r: SiteRun = { site, url, issues: [], rejected: [], unchecked: [], gaps: [], inspected: 0, photographed: 0, seconds: 0, calls: 0, listUsd: 0, sideways: false, lang: output.lang, failed: t("stopped half-way", "没跑完") };
-  const gap = (m: string) => { r.gaps.push(m); say(`! ${m}`); };
+  const gap = (m: string) => { if (r.gaps.includes(m)) return; r.gaps.push(m); say(`! ${m}`); };
   const save = () => writeFileSync(file, JSON.stringify({ ...r, seconds: seconds(), ...usage }, null, 1));
   mkdirSync(dir, { recursive: true });
   // An older result must not stand in for a run that crashed.
@@ -211,6 +211,8 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
     r.photographed = chosen.length;
     say(`photographed ${shots.length} screens at ${targets.length + 1} sizes; looking at them takes ${chosen.length} model calls, and some more to check what is found`);
 
+    const undone = (why: string) => { complete = false; gap(why); };
+    const states = before && await revisit(before.run, before.root, shots, undone);
     const seen = await pool(chosen, 4, (s) => { if (gone(0.65)) throw new OverBudget(); return look(s, refOf(s), s.size === ref.name); }, (s, e) => { complete = false; gap(t(`${s.size} ${quote(s.screen)} could not be looked at: ${e}`, `${s.size}「${s.screen}」没看成：${e}`)); });
     r.inspected = seen.length;
     // If a control cannot be pressed on the reference device either, the replay broke, not the layout.
@@ -233,7 +235,7 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
     r.issues = await merge(real).catch((e) => { gap(t(`could not be grouped, so one problem may be listed several times: ${e}`, `没能归类，同一个毛病可能重复列出：${e}`)); return assemble(real, []); });
     if (before) {
       const whole = replays.some((p) => p.size === ref && !p.missed && !p.stoppedAt), doubtful = [...unsure, ...replays.flatMap((p) => p.ours), ...r.unchecked.map((f) => f.title)];
-      r.since = await settleAccounts(before.run, before.file, before.root, r.issues, shots, whole, doubtful, (why) => { complete = false; gap(why); });
+      r.since = await settleAccounts(before.run, before.file, states!, r.issues, whole, doubtful, undone);
     }
     r.failed = null;
   } catch (e) {

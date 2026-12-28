@@ -12,7 +12,7 @@ import type { Finding, Shot } from "./types.ts";
 /** What became of the problems of an earlier run. */
 export type Since = { file: string; fixed: Past[]; still: Past[]; unclear: Past[] };
 export type Past = { title: string; severity: Finding["severity"]; findings: Finding[]; why: string };
-type State = { state: keyof Omit<Since, "file">; why: string };
+export type State = { state: keyof Omit<Since, "file">; why: string };
 
 const SYSTEM = `Some time ago mistakes were reported on a website, and since then the owner may have fixed them. You get each old report with its photo from that time, the place outlined in red, and photos of the same screen as it is today.
 gone: true only if today's photos show the place and the mistake is not there any more. A mistake that moved, or became smaller but can still be seen, is not gone.
@@ -62,15 +62,23 @@ async function pairs(now: Issue[], before: Issue[]): Promise<Map<Issue, Issue>> 
   return out;
 }
 
+/** Compares the photos of the old problems with today's. Done before anything else is looked at: it is what a recheck is for, and the money may run out. */
+export async function revisit(old: SiteRun, oldRoot: string, shots: Shot[], failed: (why: string) => void): Promise<Map<Finding, State>> {
+  const states = new Map<Finding, State>();
+  const seen = old.issues.flatMap((i) => i.findings).filter((f) => f.source === "look" || f.source === "replay");
+  const groups = [...Map.groupBy(seen, (f) => shots.find((s) => s.size === f.size && s.stop === f.stop))];
+  for (const m of await pool(groups.filter(([s]) => s), 3, ([shot, g]) => compare(g, shot!, oldRoot), ([s, g], e) => {
+    failed(t(`${g.length} old reports on “${s!.screen}” could not be compared: ${e}`, `「${s!.screen}」有 ${g.length} 条旧问题没比成：${e}`));
+    for (const f of g) states.set(f, { state: "unclear", why: t("It could not be compared, see under “Not covered”.", "没比成，原因见「没覆盖到的地方」。") });
+  })) for (const [f, s] of m) states.set(f, s);
+  return states;
+}
+
 /**
  * Sorts the old problems into fixed, still there and unclear, and marks today's as old or new.
  * `complete`: the whole walk was repeated on the ordinary phone, so an error that did not come up is really gone. `doubtful`: what today's run noticed but did not count.
  */
-export async function settleAccounts(old: SiteRun, file: string, oldRoot: string, issues: Issue[], shots: Shot[], complete: boolean, doubtful: string[], failed: (why: string) => void): Promise<Since> {
-  const states = new Map<Finding, State>();
-  const seen = old.issues.flatMap((i) => i.findings).filter((f) => f.source === "look" || f.source === "replay");
-  const groups = [...Map.groupBy(seen, (f) => shots.find((s) => s.size === f.size && s.stop === f.stop))];
-  for (const m of await pool(groups.filter(([s]) => s), 3, ([shot, g]) => compare(g, shot!, oldRoot), ([s, g], e) => failed(t(`${g.length} old reports on “${s!.screen}” could not be compared: ${e}`, `「${s!.screen}」有 ${g.length} 条旧问题没比成：${e}`)))) for (const [f, s] of m) states.set(f, s);
+export async function settleAccounts(old: SiteRun, file: string, states: Map<Finding, State>, issues: Issue[], complete: boolean, doubtful: string[], failed: (why: string) => void): Promise<Since> {
   for (const f of old.issues.flatMap((i) => i.findings)) if (f.source === "press" || f.source === "browser") {
     const what = f.title.match(/[“「](.+?)[”」]/)?.[0] ?? f.title;
     states.set(f, complete && !doubtful.some((d) => d.includes(what)) ? { state: "fixed", why: t("It did not come up again.", "这次没再出现。") } : { state: "unclear", why: "" });

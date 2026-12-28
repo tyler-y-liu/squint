@@ -72,6 +72,13 @@ test("when the money is used up the run stops looking, says so and does not pass
   assert.equal((await squint(["run", `m=${home}`, "--max-usd", "lots"])).code, 2);
 });
 
+test("when the money is short a recheck sees to the old problems first", async () => {
+  const old = await run("rich", "", home, "--sizes", "tiny"), out = join(dir, "short");
+  const r = await squint(["recheck", join(old.dir, "m.json"), `m=${home}`, "--out", out, "--max-usd", "3"], "", "", { COST: "1" });
+  const j = JSON.parse(readFileSync(join(out, "m.json"), "utf8")) as SiteRun;
+  assert.deepEqual([r.code, j.since!.fixed.length, j.inspected], [1, old.json.issues.length, 0], r.out);
+});
+
 test("a site without dark colours is not looked at twice", async () => {
   const r = await run("dark", "", home, "--sizes", "dark");
   assert.deepEqual([r.code, r.json.photographed], [0, 1], r.out);
