@@ -8,7 +8,7 @@ import type { Act, Size, Tile } from "./types.ts";
 
 export const MAX_TILES = 6;
 
-/** Set once from the command line. `state`: a saved sign-in. `posts`: addresses that may be posted to, for sites that also read that way. */
+/** Set once from the command line. `state`: a saved sign-in. `posts`: host and path of addresses that may be posted to, for sites that also read that way. */
 export const access: { state?: string; posts: string[] } = { posts: [] };
 
 export async function launch(headless = true): Promise<Browser> {
@@ -17,34 +17,53 @@ export async function launch(headless = true): Promise<Browser> {
     if (!String(e).includes("Executable doesn't exist")) throw e;
     // Most people have Chrome already, which saves them a download.
     try { return await chromium.launch({ headless, channel: "chrome" }); }
-    catch { throw new Error("no browser found. Install Google Chrome, or run: npx playwright-core@1.64.0 install chromium"); }
+    catch (e) {
+      if (!String(e).includes("is not found")) throw e;
+      throw new Error("no browser found. Install Google Chrome, or run: npx playwright-core@1.64.0 install chromium");
+    }
   }
 }
 
-/** Opens a window for the user to sign in, and keeps the session when they close it. squint never sees the password. */
-export async function login(browser: Browser, url: string, file: string): Promise<void> {
+/** Opens a window for the user to sign in, and keeps the session once `done`. squint never sees the password. */
+export async function login(browser: Browser, url: string, file: string, done: Promise<unknown>): Promise<void> {
   const ctx = await browser.newContext({ viewport: null, locale: output.locale });
   const page = await ctx.newPage();
-  await page.goto(url);
-  // Once the window is closed there is nothing left to read, so keep the latest.
-  let state = "";
-  while (ctx.pages().length) {
-    try { state = JSON.stringify(await ctx.storageState({ indexedDB: true })); } catch (e) { if (ctx.pages().length && browser.isConnected()) throw e; break; }
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  if (!state) throw new Error("the window was closed before anything could be saved");
-  writeFileSync(file, state, { mode: 0o600 });
-  // The mode above only counts for a new file.
-  chmodSync(file, 0o600);
+  const closed = new Promise<never>((_, no) => {
+    const check = () => { if (!ctx.pages().length) no(new Error("the window was closed before the sign-in was saved")); };
+    ctx.on("page", (p) => p.on("close", check));
+    page.on("close", check);
+    browser.on("disconnected", check);
+  });
+  closed.catch(() => {});
+  try {
+    // A page that never finishes loading can still be signed in to.
+    await page.goto(url, { waitUntil: "commit" });
+    await Promise.race([done, closed]);
+    // Read once, at the end: for every other site visited on the way this opens a tab for a moment, which would take the keyboard.
+    const state = JSON.stringify(await ctx.storageState({ indexedDB: true }));
+    writeFileSync(file, state, { mode: 0o600 });
+    // The mode above only counts for a new file.
+    chmodSync(file, 0o600);
+  } finally { await ctx.close(); }
 }
 
 /** Same host, or an asset. Documents from other hosts and every write are refused, so a run cannot change a live site. */
 export function allowed(method: string, isDocument: boolean, url: string, home: string): boolean {
-  const { origin, pathname, host } = new URL(url);
-  if (method !== "GET" && method !== "HEAD" && !(method === "POST" && access.posts.includes(origin + pathname))) return false;
-  // Signing out would end the session for every size still to come.
-  if (access.state && /(log|sign)[-_]?(out|off)\b/i.test(pathname)) return false;
+  const { pathname, host } = new URL(url);
+  if (method !== "GET" && method !== "HEAD" && !(method === "POST" && access.posts.includes(host + pathname))) return false;
   return !isDocument || host === new URL(home).host;
+}
+
+/** Signing out would end the session for every size still to come. A picture of the sign-out button does not. */
+function signsOut(type: string, url: string): boolean {
+  const { pathname, search } = new URL(url);
+  return !!access.state && ["document", "fetch", "xhr"].includes(type) && /(?<!dia|de)(log|sign)[-_]?(out|off)(?![a-z])/i.test(pathname + search);
+}
+
+/** A session that has ended shows a sign-in page, which would be inspected as if it were the site. */
+async function signedOut(page: Page, home: string): Promise<boolean> {
+  const signIn = (url: string) => /(log|sign)[-_]?in(?![a-z])/i.test(new URL(url).pathname);
+  return (signIn(page.url()) && !signIn(home)) || page.locator("input[type=password]:visible").first().isVisible();
 }
 
 const inFlight = new WeakMap<Page, Set<object>>();
@@ -60,7 +79,7 @@ export async function open(browser: Browser, size: Size, home: string, dpr = siz
   try {
     await ctx.route("**/*", (r) => {
       const q = r.request();
-      return allowed(q.method(), q.resourceType() === "document", q.url(), home) ? r.continue() : r.abort();
+      return allowed(q.method(), q.resourceType() === "document", q.url(), home) && !signsOut(q.resourceType(), q.url()) ? r.continue() : r.abort();
     });
     // The filter above does not see sockets, and a socket can write.
     await ctx.routeWebSocket(/.*/, (ws) => ws.close());
@@ -83,7 +102,9 @@ export async function open(browser: Browser, size: Size, home: string, dpr = siz
     page.on("requestfailed", (r) => busy.delete(r));
     page.on("dialog", (d) => void d.dismiss().catch(() => {}));
     await visit(page, home);
-    return { ctx, page, settled: await settle(page) };
+    const settled = await settle(page);
+    if (access.state && await signedOut(page, home)) throw new Error("the site asks to sign in, so the saved sign-in no longer works; make a new one with squint login");
+    return { ctx, page, settled };
   } catch (e) { await ctx.close(); throw e; }
 }
 

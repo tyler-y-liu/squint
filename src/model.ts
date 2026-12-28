@@ -54,6 +54,17 @@ function viaClaude<T>({ system, parts, schema, small }: Ask): Promise<T> {
   });
 }
 
+class Refused extends Error {
+  readonly status: number;
+  /** Milliseconds, when the service says how long. */
+  readonly wait?: number;
+  constructor(status: number, after: string | null, text: string) {
+    super(`model call failed: ${status} ${text.slice(0, 300)}`);
+    this.status = status;
+    if (after !== null && Number.isFinite(+after)) this.wait = Math.min(+after, 60) * 1000;
+  }
+}
+
 /** Any service that speaks OpenAI's chat completions. `plain` leaves out the JSON mode, which some of them refuse. */
 async function viaApi<T>({ system, parts, schema, small }: Ask, plain: boolean): Promise<T> {
   const res = await fetch(`${API}/chat/completions`, {
@@ -69,7 +80,7 @@ async function viaApi<T>({ system, parts, schema, small }: Ask, plain: boolean):
     }),
   });
   const body = await res.text();
-  if (!res.ok) throw new Error(`model call failed: ${res.status} ${body.slice(0, 300)}`);
+  if (!res.ok) throw new Refused(res.status, res.headers.get("retry-after"), body);
   const r = JSON.parse(body);
   usage.calls++;
   usage.tokens += r.usage?.total_tokens ?? 0;
@@ -80,7 +91,8 @@ type Schema = { type?: string; enum?: unknown[]; required?: string[]; properties
 
 /** Not every service keeps to the schema. A reply that does not fit must count as failed, or it would pass for "nothing wrong". */
 export function parseReply(text: string, schema: object): unknown {
-  const said = text.replace(/<think>[\s\S]*?<\/think>/g, "");
+  // Some services leave out the opening tag.
+  const said = text.slice(text.lastIndexOf("</think>") + 1);
   let v: unknown;
   try { v = JSON.parse(said.slice(said.indexOf("{"), said.lastIndexOf("}") + 1)); }
   catch { throw new Error(`the model did not answer in JSON: ${text.slice(0, 120)}`); }
@@ -102,6 +114,18 @@ export function parseReply(text: string, schema: object): unknown {
 }
 
 export async function ask<T>(a: Ask): Promise<T> {
-  const once = (again: boolean) => (API ? viaApi<T>(a, again) : viaClaude<T>(a));
-  try { return await once(false); } catch { return once(true); }
+  if (!API) { try { return await viaClaude<T>(a); } catch { return viaClaude<T>(a); } }
+  for (let plain = false, busy = 0, failed = 0; ; ) {
+    try { return await viaApi<T>(a, plain); }
+    catch (e) {
+      const status = e instanceof Refused ? e.status : 0;
+      if (status === 429 || status >= 500) {
+        if (++busy > 5) throw e;
+        await new Promise((r) => setTimeout(r, (e as Refused).wait ?? 1000 * 2 ** busy));
+      } else {
+        if (++failed > 1) throw e;
+        plain = status === 400 || status === 422;
+      }
+    }
+  }
 }

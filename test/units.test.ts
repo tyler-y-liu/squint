@@ -73,5 +73,6 @@ test("a button the ordinary phone shows at once and this one does not is always 
 test("an answer that does not fit the question is a failed call, never an empty list of problems", () => {
   const schema = { type: "object", properties: { findings: { type: "array", items: { type: "object", properties: { box: { type: "array", items: { type: "number" }, minItems: 4 }, note: { type: "string" } }, required: ["box"] } } }, required: ["findings"] };
   assert.deepEqual(parseReply('{"findings":[{"box":[1,2,3,4],"note":null}]}', schema), { findings: [{ box: [1, 2, 3, 4] }] });
+  assert.deepEqual(parseReply('It wants {findings: ...}</think>{"findings":[]}', schema), { findings: [] });
   for (const bad of ["I see no image.", "{}", '{"findings":"none"}', '{"findings":[{"box":[1,2]}]}', '{"findings":[{"box":["1",2,3,4]}]}']) assert.throws(() => parseReply(bad, schema), bad);
 });

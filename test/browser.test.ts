@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync, mkdtempSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -25,7 +25,9 @@ before(async () => {
     "/": `<h1>home</h1><a href="/next">next</a><a href="${away}/">out</a><a href="/redirect">sly</a><a href="${away}/" target="_blank">out tab</a><a href="/next" target="_blank">next tab</a><form method="post" action="/save"><button>Save</button></form>`,
     "/next": "<h1>next page</h1>",
     "/signin": `<script>document.cookie="user=ann;path=/";localStorage.setItem("token","t1")</script>signed in`,
-    "/account": `<h1></h1><a href="/logout">leave</a><script>document.querySelector("h1").textContent=document.cookie+" "+localStorage.getItem("token")</script>`,
+    "/account": `<h1></h1><a href="/logout">leave</a><a href="/wp.php?action=logout&n=1">leave by query</a><img src="/icons/logout.png"><script>document.querySelector("h1").textContent=document.cookie+" "+localStorage.getItem("token")</script>`,
+    "/login": `<input placeholder="mail">`,
+    "/form": `<input type="password">`,
     "/reads-by-post": `<script>for(const p of ["/graphql?q=1","/graphql-admin"])fetch(p,{method:"POST"})</script>`,
     "/writes": `<script>fetch("/w-fetch",{method:"POST"});navigator.sendBeacon("/w-beacon","x");new WebSocket(location.origin.replace("http","ws")+"/w-socket");new Worker("/w.js?worker");navigator.serviceWorker.register("/w.js?service").catch(()=>{});new SharedWorker("/w.js?shared")</script>`,
     "/panel": `<style>body{margin:0;height:100vh;overflow:hidden}</style><div style="height:100vh;overflow-y:auto">${"<p style='height:40px;margin:0'>row</p>".repeat(60)}</div>`,
@@ -35,8 +37,10 @@ before(async () => {
     "/dice": `<canvas id=c></canvas><button onclick="this.textContent='q'+Math.floor(Math.random()*1e6)+'-'+crypto.getRandomValues(new Uint32Array(1))[0]">roll</button><script>(function f(){for(let i=0;i<7;i++)Math.random();requestAnimationFrame(f)})()</script>`,
   };
   site = createServer((q, res) => {
-    if (q.url === "/logout") writes.push(q.url);
+    if (q.url === "/icons/logout.png") return void res.setHeader("content-type", "image/png").end(PNG);
+    if (q.url === "/logout" || q.url!.startsWith("/wp.php")) writes.push(q.url!);
     if (q.method !== "GET") { writes.push(q.url!); return void res.end(); }
+    if (q.url === "/expired") return void res.writeHead(302, { location: "/login" }).end();
     if (q.url === "/redirect") return void res.writeHead(302, { location: away }).end();
     if (q.url === "/down") return void res.writeHead(503).end("sorry");
     if (q.url!.startsWith("/w.js")) return void res.setHeader("content-type", "text/javascript").end(`fetch("/post-from"+location.search,{method:"POST"})`);
@@ -134,26 +138,46 @@ test("a small new label counts as a change, the same screen does not", async () 
 });
 
 test("a sign-in is kept for later runs, in a file only its owner can read, and a run cannot sign out again", async () => {
-  const file = join(dir, "auth.json"), saving = login(browser, `${home}/signin`, file);
+  let enter = () => {};
+  const file = join(dir, "auth.json"), saving = login(browser, `${home}/signin`, file, new Promise<void>((r) => (enter = r)));
   while (!browser.contexts().at(-1)?.pages()[0]?.url().endsWith("/signin")) await new Promise((r) => setTimeout(r, 50));
-  await new Promise((r) => setTimeout(r, 1500));
+  await browser.contexts().at(-1)!.pages()[0]!.waitForLoadState();
   assert.ok(!existsSync(file));
-  await browser.contexts().at(-1)!.pages()[0]!.close();
+  enter();
   await saving;
   assert.equal(statSync(file).mode & 0o777, 0o600);
   access.state = file;
   try {
     const { ctx, page } = await open(browser, tiny, `${home}/account`);
     assert.equal(await page.locator("h1").innerText(), "user=ann t1");
-    await assert.rejects(perform(page, press("leave", "a"), home), (e: unknown) => e instanceof ActError && e.why === "left");
+    for (const name of ["leave", "leave by query"]) await assert.rejects(perform(page, press(name, "a"), home), (e: unknown) => e instanceof ActError && e.why === "left");
     assert.equal(await page.locator("h1").innerText(), "user=ann t1");
+    assert.equal(await page.evaluate(() => document.images[0]!.naturalWidth), 1);
     await ctx.close();
   } finally { access.state = undefined; }
   assert.deepEqual(writes, []);
 });
 
+test("a sign-in that has ended stops the run instead of having the sign-in page inspected", async () => {
+  const file = join(dir, "old-auth.json");
+  writeFileSync(file, JSON.stringify({ cookies: [], origins: [] }));
+  access.state = file;
+  try {
+    await assert.rejects(open(browser, tiny, `${home}/expired`), /no longer works/);
+    await assert.rejects(open(browser, tiny, `${home}/form`), /no longer works/);
+  } finally { access.state = undefined; }
+  await (await open(browser, tiny, `${home}/form`)).ctx.close();
+});
+
+test("closing the window before the sign-in is saved is an error, not an empty sign-in", async () => {
+  const file = join(dir, "closed.json"), saving = login(browser, `${home}/signin`, file, new Promise(() => {}));
+  while (!browser.contexts().at(-1)?.pages()[0]?.url().endsWith("/signin")) await new Promise((r) => setTimeout(r, 50));
+  await Promise.all([assert.rejects(saving, /closed before/), browser.contexts().at(-1)!.pages()[0]!.close()]);
+  assert.ok(!existsSync(file));
+});
+
 test("only the exact address that was allowed can be posted to", async () => {
-  access.posts = [`${home}/graphql`];
+  access.posts = [`${new URL(home).host}/graphql`];
   try { await (await open(browser, tiny, `${home}/reads-by-post`)).ctx.close(); } finally { access.posts = []; }
   assert.deepEqual(writes.splice(0), ["/graphql?q=1"]);
 });

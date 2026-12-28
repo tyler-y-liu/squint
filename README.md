@@ -61,9 +61,9 @@ npx github:tyler-y-liu/squint login https://app.example.com --auth auth.json
 npx github:tyler-y-liu/squint run app=https://app.example.com --auth auth.json
 ```
 
-The first command opens a window. Sign in there yourself, then close it. squint does not see your password, but it keeps the session in `auth.json`, and **whoever has that file is signed in as you**. Keep it out of git, and use a test account if you can: the photos of what is behind the sign-in are sent to the model.
+The first command opens a window. Sign in there yourself, then press Enter in the terminal. squint does not see your password, but it keeps the session in `auth.json`, and **whoever has that file is signed in as you**. Keep it out of git, and use a test account if you can: the photos of what is behind the sign-in are sent to the model.
 
-- Links that look like signing out are refused.
+- Links that look like signing out are refused, and a run stops if the saved sign-in has expired.
 - Some sites load their data with POST, GraphQL for one, and stay empty because squint refuses it. Allow that one address with `--allow-post /graphql` or `--allow-post https://api.example.com/graphql`. Anything the site can change through that address can then be changed.
 - Some sign-in pages, Google's among them, may refuse a browser that is driven by a program. A sign-in that lives only in `sessionStorage` is not kept.
 

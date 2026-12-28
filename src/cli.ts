@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { access, launch, login } from "./browser.ts";
 import { confirm } from "./confirm.ts";
@@ -36,7 +37,7 @@ const HELP = `squint run <name>=<url> [--steps 30] [--out runs/latest] [options]
   --walk    repeat a saved walk (<out>/<name>/walk.json) instead of exploring
   --lang    language of the report
   --locale  browser language the site sees; by default that of the saved walk, else en-US, or zh-HK with --lang zh
-squint login <url> --auth <file>   sign in yourself in a window, close it, and the session is kept in <file>
+squint login <url> --auth <file>   sign in yourself in a window; the session is kept in <file>
 squint report <out>     rebuild report.html from the site results in <out>
 Exit code: 0 looked at everything it photographed, 1 something was not looked at, 2 wrong usage.`;
 
@@ -59,14 +60,18 @@ if (command === "run" && arg && /^[\w-]+=https?:\/\//.test(arg) && Number.isInte
   const url = arg.slice(cut + 1), out = resolve(values.out), wrong = misconfigured();
   if (wrong) stop(wrong);
   if (values.auth && !existsSync(values.auth)) stop(`${values.auth} does not exist; make it with: squint login ${url} --auth ${values.auth}`);
+  if (values.auth && resolve(values.auth) === join(out, `${arg.slice(0, cut)}.json`)) stop(`the results would overwrite ${values.auth}; choose another --out`);
   access.state = values.auth;
-  access.posts = values["allow-post"].map((p) => { const { origin, pathname } = new URL(p, url); return origin + pathname; });
+  access.posts = values["allow-post"].map((p) => { const { host, pathname } = new URL(p, url); return host + pathname; });
   process.exitCode = await run(arg.slice(0, cut), url, out);
   report(out);
 } else if (command === "login" && arg && /^https?:\/\//.test(arg) && values.auth) {
-  console.log("Sign in in the window that opens, wait until the site shows you signed in, then close the window.");
+  // Found out now, not after someone has signed in for nothing.
+  mkdirSync(dirname(resolve(values.auth)), { recursive: true });
+  accessSync(dirname(resolve(values.auth)), constants.W_OK);
+  console.log("Sign in in the window that opens. When the site shows you signed in, come back here and press Enter.");
   const browser = await launch(false);
-  try { await login(browser, arg, values.auth); } finally { await browser.close(); }
+  try { await login(browser, arg, values.auth, once(process.stdin, "data")); } finally { process.stdin.destroy(); await browser.close(); }
   console.log(`Saved in ${values.auth}. Whoever has this file is signed in as you: keep it out of git.`);
 } else if (command === "report") report(resolve(arg ?? values.out));
 else { console.error(HELP); process.exit(2); }
@@ -150,7 +155,11 @@ async function run(site: string, url: string, out: string): Promise<number> {
 
 function report(out: string) {
   if (!existsSync(out)) { console.error(`no such folder: ${out}`); process.exit(2); }
-  const runs = readdirSync(out).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(out, f), "utf8")) as SiteRun).filter((r) => Array.isArray(r.issues));
+  const runs = readdirSync(out).filter((f) => f.endsWith(".json")).flatMap((f): SiteRun[] => {
+    // The folder may hold other things too.
+    try { const r = JSON.parse(readFileSync(join(out, f), "utf8")); return Array.isArray(r?.issues) ? [r] : []; }
+    catch { console.error(`left out of the report, not readable as JSON: ${f}`); return []; }
+  });
   writeFileSync(join(out, "report.html"), render(runs, out));
   console.log(`report: ${join(out, "report.html")}`);
 }

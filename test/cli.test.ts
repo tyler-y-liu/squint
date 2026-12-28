@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -142,11 +142,12 @@ test("only the chosen sizes are looked at, and the report says which were left o
   assert.equal((await squint(["run", `m=${home}`, "--sizes", "tiny,huge"])).code, 2);
 });
 
-test("another model service can do the looking, even one that has no JSON mode and chats around its answer", async () => {
+test("another model service can do the looking, even one that is busy at first, has no JSON mode and chats around its answer", async () => {
   const keys = new Set<unknown>(), models = new Set<string>();
-  let images = 0;
+  let images = 0, busy = 3;
   const api = createServer(async (q, res) => {
     let body = ""; for await (const d of q) body += d;
+    if (busy-- > 0) return void res.writeHead(429, { "retry-after": "0" }).end("slow down");
     const b = JSON.parse(body);
     if (b.response_format) return void res.writeHead(400).end("response_format is not supported");
     keys.add(q.headers.authorization); models.add(b.model); images += body.split("data:image/png;base64,").length - 1;
@@ -156,6 +157,9 @@ test("another model service can do the looking, even one that has no JSON mode a
   });
   await new Promise<void>((r) => api.listen(0, "127.0.0.1", r));
   const url = `http://127.0.0.1:${(api.address() as AddressInfo).port}/v1/`, out = join(dir, "api");
+  mkdirSync(out);
+  // A file of someone else in the folder must not cost the report.
+  writeFileSync(join(out, "tsconfig.json"), "{ // comment\n}");
   const args = ["run", `m=${home}`, "--walk", walk, "--sizes", "tiny", "--out", out];
   try {
     const r = await squint(args, "", "", { SQUINT_API_URL: url, SQUINT_API_KEY: "k", SQUINT_MODEL: "eyes" });
@@ -163,7 +167,15 @@ test("another model service can do the looking, even one that has no JSON mode a
     assert.deepEqual([r.code, json.inspected, json.tokens], [0, 2, 20], r.out);
     assert.deepEqual([[...keys], [...models]], [["Bearer k"], ["eyes"]]);
     assert.equal(images, 3);
+    assert.ok(existsSync(join(out, "report.html")));
     // Without a model name every call would fail, after the walk was paid for.
     assert.equal((await squint(args, "", "", { SQUINT_API_URL: url })).code, 2);
   } finally { api.close(); }
+});
+
+test("results never overwrite the saved sign-in", async () => {
+  const file = join(dir, "m.json");
+  writeFileSync(file, "{}");
+  assert.equal((await squint(["run", `m=${home}`, "--auth", file, "--out", dir])).code, 2);
+  assert.equal(readFileSync(file, "utf8"), "{}");
 });
