@@ -82,7 +82,7 @@ The close button floats over the table on purpose.
 | `--lang` | `en` | Language of the report: `en` or `zh` |
 | `--locale` | `en-US` | Browser language the site sees. Defaults to `zh-HK` with `--lang zh`, and to the saved walk's own language with `--walk`. |
 
-The exit code is 0 when every photo was looked at and every report got its second look, 1 when something was missed or a recheck could not tell what became of an earlier problem, and 2 for wrong usage. Finding problems does not change it, unless you ask for that with `--fail-on`. A run stopped with Ctrl-C writes a report of what it knew by then.
+The exit code is 0 when every photo was looked at and every report got its second look, 1 when something was missed or a recheck could not tell what became of an earlier problem (problems at sizes left out with `--sizes` among them), even where `--fail-on` would give 3, and 2 for wrong usage. Finding problems does not change it, unless you ask for that with `--fail-on`. A run stopped with Ctrl-C writes a report of what it knew by then.
 
 ## Pages behind a sign-in
 
