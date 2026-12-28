@@ -4,27 +4,38 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 export type Part = { text: string } | { image: string };
-export type Ask = { system: string; parts: Part[]; schema: object; model?: string };
+/** `small` marks the easy, frequent questions; they go to the cheaper model. */
+export type Ask = { system: string; parts: Part[]; schema: object; small?: boolean };
 
+const env = process.env;
 // The installer's own place first: a job without a login shell often has no PATH to it.
 const INSTALLED = join(homedir(), ".local/bin/claude");
-const CLI = process.env.SQUINT_CLAUDE ?? (existsSync(INSTALLED) ? INSTALLED : "claude");
-export const usage = { calls: 0, listUsd: 0 };
+const CLI = env.SQUINT_CLAUDE ?? (existsSync(INSTALLED) ? INSTALLED : "claude");
+const API = env.SQUINT_API_URL?.replace(/\/+$/, "");
+const model = (small?: boolean) => (small && env.SQUINT_SMALL_MODEL) || env.SQUINT_MODEL || (small ? "claude-sonnet-5-6" : "claude-opus-5-6");
+export const usage = { calls: 0, listUsd: 0, tokens: 0 };
 
-function once<T>({ system, parts, schema, model = "claude-opus-5-6" }: Ask): Promise<T> {
+/** What is wrong with the model settings, before anything is spent. */
+export const misconfigured = (): string | null => (API && !env.SQUINT_MODEL ? "SQUINT_API_URL is set, so SQUINT_MODEL must name a model that can look at images." : null);
+/** Another service does not say what a call cost. */
+export const spent = (): string => `${usage.calls} calls, ${API ? `${usage.tokens} tokens` : `list price $${usage.listUsd.toFixed(2)}`}`;
+
+const base64 = (file: string) => readFileSync(file).toString("base64");
+
+function viaClaude<T>({ system, parts, schema, small }: Ask): Promise<T> {
   const content = parts.map((p) =>
     "text" in p ? { type: "text", text: p.text }
-      : { type: "image", source: { type: "base64", media_type: "image/png", data: readFileSync(p.image).toString("base64") } });
+      : { type: "image", source: { type: "base64", media_type: "image/png", data: base64(p.image) } });
   // No tools, settings, hooks or MCP: the page being reviewed is untrusted text and must have nothing to act with.
   const args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--setting-sources", "",
-    "--strict-mcp-config", "--tools", "", "--no-session-persistence", "--system-prompt", system, "--model", model, "--json-schema", JSON.stringify(schema)];
+    "--strict-mcp-config", "--tools", "", "--no-session-persistence", "--system-prompt", system, "--model", model(small), "--json-schema", JSON.stringify(schema)];
   return new Promise((resolve, reject) => {
     const child = spawn(CLI, args, { cwd: tmpdir(), stdio: ["pipe", "pipe", "pipe"] });
     let out = "", err = "";
     const timer = setTimeout(() => child.kill(), 150_000);
     child.stdout.on("data", (d) => (out += d));
     child.stderr.on("data", (d) => (err += d));
-    child.on("error", (e) => { clearTimeout(timer); reject(new Error(`cannot start Claude Code (${CLI}): ${e.message}. Install it, or set SQUINT_CLAUDE to its path`)); });
+    child.on("error", (e) => { clearTimeout(timer); reject(new Error(`cannot start Claude Code (${CLI}): ${e.message}. Install it, set SQUINT_CLAUDE to its path, or use another service with SQUINT_API_URL`)); });
     child.on("close", (code) => {
       clearTimeout(timer);
       const line = out.trim().split("\n").at(-1) ?? "";
@@ -43,6 +54,54 @@ function once<T>({ system, parts, schema, model = "claude-opus-5-6" }: Ask): Pro
   });
 }
 
+/** Any service that speaks OpenAI's chat completions. `plain` leaves out the JSON mode, which some of them refuse. */
+async function viaApi<T>({ system, parts, schema, small }: Ask, plain: boolean): Promise<T> {
+  const res = await fetch(`${API}/chat/completions`, {
+    method: "POST", signal: AbortSignal.timeout(150_000),
+    headers: { "content-type": "application/json", ...(env.SQUINT_API_KEY ? { authorization: `Bearer ${env.SQUINT_API_KEY}` } : {}) },
+    body: JSON.stringify({
+      model: model(small),
+      messages: [
+        { role: "system", content: `${system}\n\nReply with one JSON object and nothing else. It must fit this JSON schema:\n${JSON.stringify(schema)}` },
+        { role: "user", content: parts.map((p) => ("text" in p ? { type: "text", text: p.text } : { type: "image_url", image_url: { url: `data:image/png;base64,${base64(p.image)}` } })) },
+      ],
+      ...(plain ? {} : { response_format: { type: "json_schema", json_schema: { name: "reply", schema } } }),
+    }),
+  });
+  const body = await res.text();
+  if (!res.ok) throw new Error(`model call failed: ${res.status} ${body.slice(0, 300)}`);
+  const r = JSON.parse(body);
+  usage.calls++;
+  usage.tokens += r.usage?.total_tokens ?? 0;
+  return parseReply(String(r.choices?.[0]?.message?.content ?? ""), schema) as T;
+}
+
+type Schema = { type?: string; enum?: unknown[]; required?: string[]; properties?: Record<string, Schema>; items?: Schema; minItems?: number };
+
+/** Not every service keeps to the schema. A reply that does not fit must count as failed, or it would pass for "nothing wrong". */
+export function parseReply(text: string, schema: object): unknown {
+  const said = text.replace(/<think>[\s\S]*?<\/think>/g, "");
+  let v: unknown;
+  try { v = JSON.parse(said.slice(said.indexOf("{"), said.lastIndexOf("}") + 1)); }
+  catch { throw new Error(`the model did not answer in JSON: ${text.slice(0, 120)}`); }
+  const fits = (v: unknown, s: Schema, at: string): void => {
+    const bad = s.enum ? !s.enum.includes(v)
+      : s.type === "object" ? typeof v !== "object" || v === null || Array.isArray(v)
+      : s.type === "array" ? !Array.isArray(v) || v.length < (s.minItems ?? 0)
+      : s.type === "integer" ? !Number.isInteger(v) : s.type !== undefined && typeof v !== s.type;
+    if (bad) throw new Error(`the model's answer does not fit at ${at}`);
+    if (Array.isArray(v)) v.forEach((x, i) => fits(x, s.items ?? {}, `${at}[${i}]`));
+    else if (s.properties) {
+      const o = v as Record<string, unknown>;
+      for (const k of s.required ?? []) if (!(k in o)) throw new Error(`the model's answer lacks ${at}.${k}`);
+      for (const [k, p] of Object.entries(s.properties)) if (o[k] === null && !s.required?.includes(k)) delete o[k]; else if (k in o) fits(o[k], p, `${at}.${k}`);
+    }
+  };
+  fits(v, schema as Schema, "reply");
+  return v;
+}
+
 export async function ask<T>(a: Ask): Promise<T> {
-  try { return await once<T>(a); } catch { return once<T>(a); }
+  const once = (again: boolean) => (API ? viaApi<T>(a, again) : viaClaude<T>(a));
+  try { return await once(false); } catch { return once(true); }
 }

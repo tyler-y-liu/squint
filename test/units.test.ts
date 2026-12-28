@@ -5,6 +5,7 @@ import { cropRect } from "../src/confirm.ts";
 import { pace } from "../src/explore.ts";
 import { droppedBelow, toCssBox } from "../src/look.ts";
 import { assemble } from "../src/merge.ts";
+import { parseReply } from "../src/model.ts";
 import { pool } from "../src/pool.ts";
 import { esc } from "../src/report.ts";
 import { plan, TARGETS } from "../src/sizes.ts";
@@ -67,4 +68,10 @@ test("a button the ordinary phone shows at once and this one does not is always 
   assert.match(f!.title, /“Next”$/);
   assert.deepEqual(droppedBelow(shot("short", 'a "Terms"'), shot("ref", 'a "Terms"')), []);
   assert.deepEqual(droppedBelow(shot("ref", 'button "Next"'), undefined), []);
+});
+
+test("an answer that does not fit the question is a failed call, never an empty list of problems", () => {
+  const schema = { type: "object", properties: { findings: { type: "array", items: { type: "object", properties: { box: { type: "array", items: { type: "number" }, minItems: 4 }, note: { type: "string" } }, required: ["box"] } } }, required: ["findings"] };
+  assert.deepEqual(parseReply('{"findings":[{"box":[1,2,3,4],"note":null}]}', schema), { findings: [{ box: [1, 2, 3, 4] }] });
+  for (const bad of ["I see no image.", "{}", '{"findings":"none"}', '{"findings":[{"box":[1,2]}]}', '{"findings":[{"box":["1",2,3,4]}]}']) assert.throws(() => parseReply(bad, schema), bad);
 });

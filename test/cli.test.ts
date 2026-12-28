@@ -31,8 +31,8 @@ process.stdin.on("data", (d) => (n += d)).on("end", () => {
 });
 after(() => server.close());
 
-const squint = (args: string[], fail = "", asked = "") => new Promise<{ code: number | null; out: string }>((resolve) => {
-  const p = spawn(process.execPath, ["src/cli.ts", ...args], { env: { ...process.env, SQUINT_CLAUDE: stub, FAIL: fail, ASKED: asked } });
+const squint = (args: string[], fail = "", asked = "", env = {}) => new Promise<{ code: number | null; out: string }>((resolve) => {
+  const p = spawn(process.execPath, ["src/cli.ts", ...args], { env: { ...process.env, SQUINT_CLAUDE: stub, FAIL: fail, ASKED: asked, ...env } });
   let out = "";
   p.stdout.on("data", (d) => (out += d)); p.stderr.on("data", (d) => (out += d));
   p.on("close", (code) => resolve({ code, out }));
@@ -48,8 +48,9 @@ test("a saved walk is run against the address given now, and a wrong image numbe
   assert.equal(r.code, 0, r.out);
   assert.deepEqual([r.json.inspected, r.json.photographed, r.json.failed], [6, 6, null]);
   assert.equal(r.json.issues.flatMap((i: { findings: unknown[] }) => i.findings).length, 6);
-  assert.equal((await squint(["report", r.dir])).code, 0);
+  // Nobody has to know a second command to see what was found.
   assert.ok(existsSync(join(r.dir, "report.html")));
+  assert.equal((await squint(["report", r.dir])).code, 0);
 });
 
 test("when the model answers nothing, the run fails and the report does not claim that screens were looked at", async () => {
@@ -132,4 +133,37 @@ test("sites reported in different languages each keep their own", () => {
 
 test("an unknown report language is refused", async () => {
   assert.equal((await squint(["run", `m=${home}`, "--lang", "fr"])).code, 2);
+});
+
+test("only the chosen sizes are looked at, and the report says which were left out", async () => {
+  const r = await run("sizes", "", home, "--sizes", "tiny,land");
+  assert.deepEqual([r.code, r.json.photographed], [0, 3]);
+  assert.match(r.json.gaps.join(), /short, padp, padl/);
+  assert.equal((await squint(["run", `m=${home}`, "--sizes", "tiny,huge"])).code, 2);
+});
+
+test("another model service can do the looking, even one that has no JSON mode and chats around its answer", async () => {
+  const keys = new Set<unknown>(), models = new Set<string>();
+  let images = 0;
+  const api = createServer(async (q, res) => {
+    let body = ""; for await (const d of q) body += d;
+    const b = JSON.parse(body);
+    if (b.response_format) return void res.writeHead(400).end("response_format is not supported");
+    keys.add(q.headers.authorization); models.add(b.model); images += body.split("data:image/png;base64,").length - 1;
+    const schema: string = b.messages[0].content;
+    const reply = schema.includes('"findings"') ? { findings: [] } : {};
+    res.end(JSON.stringify({ choices: [{ message: { content: `<think>{hm}</think>Sure!\n\`\`\`json\n${JSON.stringify(reply)}\n\`\`\`` } }], usage: { total_tokens: 10 } }));
+  });
+  await new Promise<void>((r) => api.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${(api.address() as AddressInfo).port}/v1/`, out = join(dir, "api");
+  const args = ["run", `m=${home}`, "--walk", walk, "--sizes", "tiny", "--out", out];
+  try {
+    const r = await squint(args, "", "", { SQUINT_API_URL: url, SQUINT_API_KEY: "k", SQUINT_MODEL: "eyes" });
+    const json = JSON.parse(readFileSync(join(out, "m.json"), "utf8"));
+    assert.deepEqual([r.code, json.inspected, json.tokens], [0, 2, 20], r.out);
+    assert.deepEqual([[...keys], [...models]], [["Bearer k"], ["eyes"]]);
+    assert.equal(images, 3);
+    // Without a model name every call would fail, after the walk was paid for.
+    assert.equal((await squint(args, "", "", { SQUINT_API_URL: url })).code, 2);
+  } finally { api.close(); }
 });

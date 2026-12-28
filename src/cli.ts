@@ -2,17 +2,17 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { launch } from "./browser.ts";
+import { access, launch, login } from "./browser.ts";
 import { confirm } from "./confirm.ts";
 import { explore } from "./explore.ts";
 import { LOCALE, output, quote, t, type Lang } from "./lang.ts";
 import { droppedBelow, look } from "./look.ts";
 import { assemble, merge, type Issue } from "./merge.ts";
-import { usage } from "./model.ts";
+import { misconfigured, spent, usage } from "./model.ts";
 import { pool } from "./pool.ts";
 import { render } from "./report.ts";
 import { replay } from "./replay.ts";
-import { plan, sizeOf } from "./sizes.ts";
+import { NAMES, plan, sizeOf } from "./sizes.ts";
 import type { Finding, Walk } from "./types.ts";
 
 export type SiteRun = {
@@ -21,34 +21,53 @@ export type SiteRun = {
   gaps: string[];
   /** Screens a reviewer really looked at, out of those photographed. */
   inspected: number; photographed: number;
-  seconds: number; calls: number; listUsd: number; sideways: boolean;
+  seconds: number; calls: number; listUsd: number; tokens?: number; sideways: boolean;
   /** Missing in results from before there was a choice; those are Chinese. */
   lang?: Lang;
   /** Set when the run stopped early; the rest is then what was known by then. */
   failed: string | null;
 };
 
-const HELP = `squint run <name>=<url> [--steps 30] [--out runs/latest] [--walk saved.json] [--lang en|zh] [--locale en-US]
+const HELP = `squint run <name>=<url> [--steps 30] [--out runs/latest] [options]
   --steps   how many actions to take while walking the site
+  --sizes   inspect only these besides the ordinary phone, for example tiny,land (all: ${NAMES.join(", ")})
+  --auth    a sign-in saved by "squint login"
+  --allow-post  an address that may be posted to, such as /graphql; can be given more than once
   --walk    repeat a saved walk (<out>/<name>/walk.json) instead of exploring
   --lang    language of the report
   --locale  browser language the site sees; by default that of the saved walk, else en-US, or zh-HK with --lang zh
+squint login <url> --auth <file>   sign in yourself in a window, close it, and the session is kept in <file>
 squint report <out>     rebuild report.html from the site results in <out>
 Exit code: 0 looked at everything it photographed, 1 something was not looked at, 2 wrong usage.`;
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: {
   steps: { type: "string", default: "30" }, out: { type: "string", default: "runs/latest" }, walk: { type: "string" },
   lang: { type: "string", default: "en" }, locale: { type: "string" },
+  sizes: { type: "string" }, auth: { type: "string" }, "allow-post": { type: "string", multiple: true, default: [] },
 } });
 const [command, arg] = positionals;
-const steps = Number(values.steps);
+const steps = Number(values.steps), sizes = values.sizes?.split(",");
+const stop = (why: string): never => { console.error(why); process.exit(2); };
+const unknown = sizes?.find((s) => !NAMES.includes(s));
+if (unknown !== undefined) stop(`unknown size "${unknown}"; there are ${NAMES.join(", ")}`);
 if (values.lang !== "en" && values.lang !== "zh") { console.error(HELP); process.exit(2); }
 output.lang = values.lang;
 output.locale = values.locale ?? LOCALE[output.lang];
 
 if (command === "run" && arg && /^[\w-]+=https?:\/\//.test(arg) && Number.isInteger(steps) && steps > 0) {
   const cut = arg.indexOf("=");
-  process.exitCode = await run(arg.slice(0, cut), arg.slice(cut + 1), resolve(values.out));
+  const url = arg.slice(cut + 1), out = resolve(values.out), wrong = misconfigured();
+  if (wrong) stop(wrong);
+  if (values.auth && !existsSync(values.auth)) stop(`${values.auth} does not exist; make it with: squint login ${url} --auth ${values.auth}`);
+  access.state = values.auth;
+  access.posts = values["allow-post"].map((p) => { const { origin, pathname } = new URL(p, url); return origin + pathname; });
+  process.exitCode = await run(arg.slice(0, cut), url, out);
+  report(out);
+} else if (command === "login" && arg && /^https?:\/\//.test(arg) && values.auth) {
+  console.log("Sign in in the window that opens, wait until the site shows you signed in, then close the window.");
+  const browser = await launch(false);
+  try { await login(browser, arg, values.auth); } finally { await browser.close(); }
+  console.log(`Saved in ${values.auth}. Whoever has this file is signed in as you: keep it out of git.`);
 } else if (command === "report") report(resolve(arg ?? values.out));
 else { console.error(HELP); process.exit(2); }
 
@@ -83,7 +102,8 @@ async function run(site: string, url: string, out: string): Promise<number> {
     const captured = walk.stops.filter((s) => s.capture);
     say(`walked ${captured.length} screens: ${captured.map((s) => s.screen).join(" / ")}`);
 
-    const { ref, targets } = plan(walk.sideways);
+    const { ref, targets, left } = plan(walk.sideways, sizes);
+    if (left.length) gap(t(`sizes left out by --sizes: ${left.join(", ")}`, `用 --sizes 跳过的尺寸：${left.join("、")}`));
     if (walk.sideways) gap(t("the site asks to be held sideways, so only sideways sizes were looked at", "一打开就要求横着用，所以只看横屏尺寸"));
     const replays = await pool([ref, ...targets], 3, async (size) => ({ size, ...(await replay(browser, walk, size, dir)) }),
       (s, e) => { complete = false; gap(t(`size ${s.name} could not be walked: ${e}`, `${s.name} 尺寸没走成：${e}`)); });
@@ -94,7 +114,7 @@ async function run(site: string, url: string, out: string): Promise<number> {
     // The reference is inspected as well: most people hold a phone like it. It has nothing to be compared with.
     const refOf = (s: { size: string; stop: number }) => (s.size === ref.name ? undefined : refs.find((r) => r.stop === s.stop));
     r.photographed = shots.length;
-    say(`photographed ${shots.length} screens at ${targets.length + 1} sizes`);
+    say(`photographed ${shots.length} screens at ${targets.length + 1} sizes; looking at them takes ${shots.length} model calls, and some more to check what is found`);
 
     const seen = await pool(shots, 4, (s) => look(s, refOf(s), s.size === ref.name), (s, e) => { complete = false; gap(t(`${s.size} ${quote(s.screen)} could not be looked at: ${e}`, `${s.size}「${s.screen}」没看成：${e}`)); });
     r.inspected = seen.length;
@@ -123,14 +143,14 @@ async function run(site: string, url: string, out: string): Promise<number> {
     await browser.close();
   }
   if (r.failed) say(`FAILED: ${r.failed}`);
-  say(`${r.failed ? "stopped" : "done"}: ${r.issues.length} issues, ${r.rejected.length} rejected, ${r.unchecked.length} unchecked, looked at ${r.inspected}/${r.photographed} screens, ${r.gaps.length} gaps, ${usage.calls} calls, list price $${usage.listUsd.toFixed(2)}`);
+  say(`${r.failed ? "stopped" : "done"}: ${r.issues.length} issues, ${r.rejected.length} rejected, ${r.unchecked.length} unchecked, looked at ${r.inspected}/${r.photographed} screens, ${r.gaps.length} gaps, ${spent()}`);
   for (const i of r.issues) console.log(`  - [${i.severity}] ${i.title} (${[...new Set(i.findings.map((f) => f.size))].join(", ")})`);
   return !r.failed && complete && r.inspected > 0 && r.inspected === r.photographed ? 0 : 1;
 }
 
 function report(out: string) {
   if (!existsSync(out)) { console.error(`no such folder: ${out}`); process.exit(2); }
-  const runs = readdirSync(out).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(out, f), "utf8")) as SiteRun);
+  const runs = readdirSync(out).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(out, f), "utf8")) as SiteRun).filter((r) => Array.isArray(r.issues));
   writeFileSync(join(out, "report.html"), render(runs, out));
-  console.log(join(out, "report.html"));
+  console.log(`report: ${join(out, "report.html")}`);
 }

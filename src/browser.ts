@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { chmodSync, writeFileSync } from "node:fs";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 import { count as plural, output, quote, t } from "./lang.ts";
 import { locate, patiently } from "./locate.ts";
@@ -8,12 +8,43 @@ import type { Act, Size, Tile } from "./types.ts";
 
 export const MAX_TILES = 6;
 
-export const launch = (): Promise<Browser> => chromium.launch();
+/** Set once from the command line. `state`: a saved sign-in. `posts`: addresses that may be posted to, for sites that also read that way. */
+export const access: { state?: string; posts: string[] } = { posts: [] };
+
+export async function launch(headless = true): Promise<Browser> {
+  try { return await chromium.launch({ headless }); }
+  catch (e) {
+    if (!String(e).includes("Executable doesn't exist")) throw e;
+    // Most people have Chrome already, which saves them a download.
+    try { return await chromium.launch({ headless, channel: "chrome" }); }
+    catch { throw new Error("no browser found. Install Google Chrome, or run: npx playwright-core@1.64.0 install chromium"); }
+  }
+}
+
+/** Opens a window for the user to sign in, and keeps the session when they close it. squint never sees the password. */
+export async function login(browser: Browser, url: string, file: string): Promise<void> {
+  const ctx = await browser.newContext({ viewport: null, locale: output.locale });
+  const page = await ctx.newPage();
+  await page.goto(url);
+  // Once the window is closed there is nothing left to read, so keep the latest.
+  let state = "";
+  while (ctx.pages().length) {
+    try { state = JSON.stringify(await ctx.storageState({ indexedDB: true })); } catch (e) { if (ctx.pages().length && browser.isConnected()) throw e; break; }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  if (!state) throw new Error("the window was closed before anything could be saved");
+  writeFileSync(file, state, { mode: 0o600 });
+  // The mode above only counts for a new file.
+  chmodSync(file, 0o600);
+}
 
 /** Same host, or an asset. Documents from other hosts and every write are refused, so a run cannot change a live site. */
 export function allowed(method: string, isDocument: boolean, url: string, home: string): boolean {
-  if (method !== "GET" && method !== "HEAD") return false;
-  return !isDocument || new URL(url).host === new URL(home).host;
+  const { origin, pathname, host } = new URL(url);
+  if (method !== "GET" && method !== "HEAD" && !(method === "POST" && access.posts.includes(origin + pathname))) return false;
+  // Signing out would end the session for every size still to come.
+  if (access.state && /(log|sign)[-_]?(out|off)\b/i.test(pathname)) return false;
+  return !isDocument || host === new URL(home).host;
 }
 
 const inFlight = new WeakMap<Page, Set<object>>();
@@ -22,7 +53,7 @@ const view = (page: Page) => page.evaluate(() => ({ W: Math.round(visualViewport
 
 export async function open(browser: Browser, size: Size, home: string, dpr = size.dpr): Promise<{ ctx: BrowserContext; page: Page; settled: Settled }> {
   const ctx = await browser.newContext({
-    viewport: { width: size.width, height: size.height }, deviceScaleFactor: dpr, isMobile: size.mobile, hasTouch: size.mobile, locale: output.locale,
+    viewport: { width: size.width, height: size.height }, deviceScaleFactor: dpr, isMobile: size.mobile, hasTouch: size.mobile, locale: output.locale, storageState: access.state,
     // The filter below does not see what a service worker or a shared worker sends.
     serviceWorkers: "block",
   });

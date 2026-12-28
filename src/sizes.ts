@@ -24,11 +24,15 @@ export const sizeOf = (name: string): Size => {
 };
 
 /** Which screen to compare with, and which others to inspect. The first is inspected too, on its own. */
-export function plan(sideways: boolean): { ref: Size; targets: Size[] } {
-  return sideways
+export function plan(sideways: boolean, only?: string[]): { ref: Size; targets: Size[]; left: string[] } {
+  const { ref, targets } = sideways
     ? { ref: SIDEWAYS_REFERENCE, targets: [SHORT_LAND, ...TARGETS.filter((s) => s.width > s.height)] }
     : { ref: REFERENCE, targets: TARGETS };
+  const wanted = (s: Size) => !only || only.includes(s.name);
+  return { ref, targets: targets.filter(wanted), left: targets.filter((s) => !wanted(s)).map((s) => s.name) };
 }
+
+export const NAMES = [...TARGETS, SHORT_LAND].map((s) => s.name);
 
 const LABEL: Record<string, [en: string, zh: string]> = {
   ref: ["ordinary phone", "普通手机"],

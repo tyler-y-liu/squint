@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { Browser } from "playwright-core";
-import { ActError, difference, launch, open, perform, photograph } from "../src/browser.ts";
+import { access, ActError, difference, launch, login, open, perform, photograph } from "../src/browser.ts";
 import { CHANGED } from "../src/explore.ts";
 import { REFERENCE, TARGETS } from "../src/sizes.ts";
 import type { Act } from "../src/types.ts";
@@ -24,6 +24,9 @@ before(async () => {
   const pages: Record<string, string> = {
     "/": `<h1>home</h1><a href="/next">next</a><a href="${away}/">out</a><a href="/redirect">sly</a><a href="${away}/" target="_blank">out tab</a><a href="/next" target="_blank">next tab</a><form method="post" action="/save"><button>Save</button></form>`,
     "/next": "<h1>next page</h1>",
+    "/signin": `<script>document.cookie="user=ann;path=/";localStorage.setItem("token","t1")</script>signed in`,
+    "/account": `<h1></h1><a href="/logout">leave</a><script>document.querySelector("h1").textContent=document.cookie+" "+localStorage.getItem("token")</script>`,
+    "/reads-by-post": `<script>for(const p of ["/graphql?q=1","/graphql-admin"])fetch(p,{method:"POST"})</script>`,
     "/writes": `<script>fetch("/w-fetch",{method:"POST"});navigator.sendBeacon("/w-beacon","x");new WebSocket(location.origin.replace("http","ws")+"/w-socket");new Worker("/w.js?worker");navigator.serviceWorker.register("/w.js?service").catch(()=>{});new SharedWorker("/w.js?shared")</script>`,
     "/panel": `<style>body{margin:0;height:100vh;overflow:hidden}</style><div style="height:100vh;overflow-y:auto">${"<p style='height:40px;margin:0'>row</p>".repeat(60)}</div>`,
     "/wide": `<body style="margin:0;height:2500px"><div style="position:absolute;left:0;top:100px;width:640px;height:10px;background:red"></div>`,
@@ -32,6 +35,7 @@ before(async () => {
     "/dice": `<canvas id=c></canvas><button onclick="this.textContent='q'+Math.floor(Math.random()*1e6)+'-'+crypto.getRandomValues(new Uint32Array(1))[0]">roll</button><script>(function f(){for(let i=0;i<7;i++)Math.random();requestAnimationFrame(f)})()</script>`,
   };
   site = createServer((q, res) => {
+    if (q.url === "/logout") writes.push(q.url);
     if (q.method !== "GET") { writes.push(q.url!); return void res.end(); }
     if (q.url === "/redirect") return void res.writeHead(302, { location: away }).end();
     if (q.url === "/down") return void res.writeHead(503).end("sorry");
@@ -127,4 +131,29 @@ test("a small new label counts as a change, the same screen does not", async () 
   assert.equal(await difference(blank, a, same), 0);
   assert.ok(await difference(blank, a, b) > CHANGED);
   await blank.close(); await ctx.close();
+});
+
+test("a sign-in is kept for later runs, in a file only its owner can read, and a run cannot sign out again", async () => {
+  const file = join(dir, "auth.json"), saving = login(browser, `${home}/signin`, file);
+  while (!browser.contexts().at(-1)?.pages()[0]?.url().endsWith("/signin")) await new Promise((r) => setTimeout(r, 50));
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.ok(!existsSync(file));
+  await browser.contexts().at(-1)!.pages()[0]!.close();
+  await saving;
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  access.state = file;
+  try {
+    const { ctx, page } = await open(browser, tiny, `${home}/account`);
+    assert.equal(await page.locator("h1").innerText(), "user=ann t1");
+    await assert.rejects(perform(page, press("leave", "a"), home), (e: unknown) => e instanceof ActError && e.why === "left");
+    assert.equal(await page.locator("h1").innerText(), "user=ann t1");
+    await ctx.close();
+  } finally { access.state = undefined; }
+  assert.deepEqual(writes, []);
+});
+
+test("only the exact address that was allowed can be posted to", async () => {
+  access.posts = [`${home}/graphql`];
+  try { await (await open(browser, tiny, `${home}/reads-by-post`)).ctx.close(); } finally { access.posts = []; }
+  assert.deepEqual(writes.splice(0), ["/graphql?q=1"]);
 });
