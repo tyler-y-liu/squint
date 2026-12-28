@@ -17,6 +17,9 @@ export function listControls(): Listed[] {
     seen.set(key, nth + 1);
     const s = getComputedStyle(e), r = e.getBoundingClientRect();
     if (s.visibility === "hidden" || s.display === "none" || r.width < 2 || r.height < 2 || (e as HTMLButtonElement).disabled) return;
+    // squint stays on this site, so a link that leaves it would only cost a step, and is not something it failed to look at.
+    const to = tag === "a" ? (e as HTMLAnchorElement).href : "";
+    if (/^(mailto|tel|sms):/.test(to) || (/^https?:/.test(to) && new URL(to).host !== location.host)) return;
     const inView = r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
     const top = inView ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
     out.push({ tag, name, nth, index: out.length, inView, behind: !!top && !e.contains(top) && !top.contains(e) });

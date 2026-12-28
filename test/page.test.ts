@@ -27,6 +27,15 @@ test("the walk is told which controls lie behind an open scene, so it does not w
   assert.deepEqual((await page.evaluate(listControls)).map((c) => [c.name, c.behind]), [["Tab", true], ["Leave", false]]);
 });
 
+test("a link that leaves the site is not offered to the walk, and does not shift the twin that stays", async () => {
+  await page.route("http://here.test/", (r) => r.fulfill({ contentType: "text/html", body: `<a href="https://there.test/">Open</a> <a id="b" href="/x">Open</a> <a href="#y">Down</a> <a href="mailto:a@b.test">Mail</a>` }));
+  await page.goto("http://here.test/");
+  const list = await page.evaluate(listControls);
+  assert.deepEqual(list.map((c) => c.name), ["Open", "Down"]);
+  assert.equal(await page.evaluate(markControl, list[0]!), "ok");
+  assert.equal(await page.locator("[data-squint]").getAttribute("id"), "b");
+});
+
 test("a button that something else covers is reported as unpressable, not skipped", async () => {
   await page.setContent(`<button style="position:fixed;left:10px;top:10px">Go</button><div style="position:fixed;inset:0;background:#fff">over</div>`);
   await assert.rejects(perform(page, { do: "click", el: { tag: "button", name: "Go", nth: 0 } }, "https://a.test/"),
