@@ -7,7 +7,9 @@ import { quote, t } from "./lang.ts";
 import { watchPress } from "./press.ts";
 import type { Finding, Shot, Size, Stop, Walk } from "./types.ts";
 
-export type Replay = { shots: Shot[]; blocked: Finding[]; stoppedAt: string | null; missed: number; faults: Seen[]; silent: Finding[]; ours: string[]; embeds: string[]; endless: string[] };
+export type Replay = { shots: Shot[]; blocked: Finding[]; stoppedAt: string | null; missed: number; faults: Seen[]; silent: Finding[]; ours: string[]; embeds: string[]; endless: string[];
+  /** Stops whose action was carried out: the control was there and took the press. */
+  done: number[] };
 
 type Travel = { at: (i: number, stop: Stop, state: Settled) => Promise<void>; broke?: (i: number, stop: Stop, e: unknown) => Promise<void>;
   /** Stands around every action, which it has to carry out itself. */
@@ -38,7 +40,7 @@ export async function travel(page: Page, walk: Walk, settled: Settled, { at, bro
 export async function replay(browser: Browser, walk: Walk, size: Size, dir: string, watch = false): Promise<Replay> {
   mkdirSync(dir, { recursive: true });
   const { ctx, page, settled } = await open(browser, size, walk.url);
-  const shots: Shot[] = [], blocked: Finding[] = [], faults: Seen[] = [], silent: Finding[] = [], ours: string[] = [], tried = new Set<string>();
+  const shots: Shot[] = [], blocked: Finding[] = [], faults: Seen[] = [], silent: Finding[] = [], ours: string[] = [], done: number[] = [], tried = new Set<string>();
   const blank = watch ? await browser.newPage() : null;
   const collect = (stop: number) => faults.push(...takeFaults(page).map((f) => ({ ...f, stop })));
   let stoppedAt: string | null = null, inside: string[] = [], feeds: string[] = [];
@@ -55,8 +57,15 @@ export async function replay(browser: Browser, walk: Walk, size: Size, dir: stri
         // "missing" usually means the page showed different content, which says nothing about layout.
         if (e instanceof ActError && (e.why === "hidden" || e.why === "unclickable")) blocked.push(await blockedFinding(page, walk, size, i, e, dir));
       },
-      around: blank ? async (i, stop, act) => {
-        const next = stop.next!, r = await watchPress(page, next, blank, act);
+      around: async (i, stop, act) => {
+        const press = async () => {
+          // What leaves the site was pressed as well.
+          const state = await act().catch((e) => { if (e instanceof ActError && e.why === "left") done.push(i); throw e; });
+          done.push(i);
+          return state;
+        };
+        if (!blank) return press();
+        const next = stop.next!, r = await watchPress(page, next, blank, press);
         if (!r.silent || next.do !== "click") return r.state;
         const name = next.el.name || next.el.tag, key = `${stop.screen}|${next.el.tag}|${next.el.name}|${next.el.nth}`;
         if (tried.has(key)) return r.state;
@@ -67,13 +76,13 @@ export async function replay(browser: Browser, walk: Walk, size: Size, dir: stri
           title: t(`${quote(name)} does nothing when pressed`, `按${quote(name)}没反应`), detail: t("After the press nothing changed on the page, no sound was started, and nothing was requested, stored or opened.", "按下之后页面没变、没出声，也没有请求、保存或打开任何东西。"),
         });
         return r.state;
-      } : undefined,
+      },
     });
     collect(walk.stops.length - 1);
     inside = [...embeds(page)];
     feeds = [...endless(page)];
   } finally { await ctx.close(); await blank?.close(); }
-  return { shots, blocked, faults, silent, ours, embeds: inside, endless: feeds, stoppedAt, missed: walk.stops.filter((s) => s.capture).length - shots.length };
+  return { shots, blocked, faults, silent, ours, embeds: inside, endless: feeds, done, stoppedAt, missed: walk.stops.filter((s) => s.capture).length - shots.length };
 }
 
 async function blockedFinding(page: Page, walk: Walk, size: Size, i: number, e: ActError, dir: string): Promise<Finding> {

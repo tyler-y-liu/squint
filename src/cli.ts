@@ -15,7 +15,7 @@ import { assemble, merge, type Issue } from "./merge.ts";
 import { budget, gone, misconfigured, OverBudget, spent, usage } from "./model.ts";
 import { lookalikes, tally, type Measured } from "./measured.ts";
 import { pool } from "./pool.ts";
-import { revisit, settleAccounts, sortOld, type Since, type State } from "./recheck.ts";
+import { revisit, settleAccounts, sortOld, type Done, type Since, type State } from "./recheck.ts";
 import { markdown, render } from "./report.ts";
 import { replay } from "./replay.ts";
 import { EXTRA_NAMES, NAMES, plan, sizeOf } from "./sizes.ts";
@@ -188,13 +188,13 @@ async function run(site: string, url: string, out: string, again?: Walk, before?
   let complete = true;
   // For a recheck: what has become of the old problems as far as is known, the sizes walked to the end, and what was noticed but not counted.
   const states = new Map<Finding, State>();
-  let whole = new Set<string>(), unsure: (string | Finding)[] = [], everywhere: Finding[] = [];
+  let whole = new Set<string>(), done: Done = () => false, unsure: (string | Finding)[] = [], everywhere: Finding[] = [];
   /** Reported today and not counted, which is no sign that it is gone. What the owner allows is settled. */
   const uncounted = () => [...r.unchecked, ...r.rejected.filter((f) => !f.meant), ...everywhere];
   /** The comparison is what a recheck is for, so it is kept when the run does not get to its end. */
   const settleEarly = () => {
     if (!before || r.since) return;
-    r.since = sortOld(before.run, before.file, states, r.issues, whole, unsure, uncounted());
+    r.since = sortOld(before.run, before.file, states, r.issues, whole, done, unsure, uncounted());
     gap(t("the run stopped before it was done with the earlier problems: what is called fixed rests on what had been compared by then, and which problems are new was not found out", "旧问题还没对完就停了：说修好的，只凭停下之前比过的；哪些是新问题也没分清"));
   };
   const sayOld = () => {
@@ -248,6 +248,7 @@ async function run(site: string, url: string, out: string, again?: Walk, before?
     r.issues = sure.map((g) => ({ title: g[0]!.title, severity: g[0]!.severity, findings: g }));
     once.forEach(gap);
     whole = new Set(replays.filter((p) => !p.missed && !p.stoppedAt).map((p) => p.size.name));
+    done = (size, stop) => replays.some((p) => p.size.name === size && p.done.includes(stop));
     unsure = [...hunches, ...replays.flatMap((p) => p.ours)];
     for (const p of replays) for (const o of p.ours) gap(t(`did nothing when pressed, but squint had refused to let the site save or connect, which may be why: ${o}`, `按了没反应，但 squint 之前拦过这个站的保存或连接，可能是这个原因：${o}`));
     const inside = [...new Set(replays.flatMap((p) => p.embeds))];
@@ -319,7 +320,7 @@ async function run(site: string, url: string, out: string, again?: Walk, before?
     const real = sort();
     if (r.unchecked.length) complete = false;
     r.issues = await merge(real).catch((e) => { gap(t(`could not be grouped, so one problem may be listed several times: ${e}`, `没能归类，同一个毛病可能重复列出：${e}`)); return r.issues; });
-    if (before) r.since = await settleAccounts(before.run, before.file, states, r.issues, whole, unsure, uncounted(), undone);
+    if (before) r.since = await settleAccounts(before.run, before.file, states, r.issues, whole, done, unsure, uncounted(), undone);
     r.failed = null;
   } catch (e) {
     r.failed = e instanceof Error ? e.message : String(e);

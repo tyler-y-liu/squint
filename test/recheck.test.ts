@@ -95,6 +95,16 @@ test("a button under a see-through layer is not called fixed because the photos 
   assert.deepEqual([mended.code, mended.was], [0, ["fixed: Cannot be pressed: b"]], mended.out);
 });
 
+test("a button that got another name is called fixed only where it could be pressed again", async () => {
+  const veil = "<style>@media(max-width:350px){i{position:fixed;inset:0;z-index:9}}</style><i></i>", button = (name: string) => `<h1>hi</h1><button onclick="document.body.append('x')">${name}</button>`;
+  // The model recognizes the button under its new name, or it does not.
+  const known = { merge: { groups: [], index: 0 } };
+  const [covered, mended] = await Promise.all([twice("renamed-covered", button("Next") + veil, button("Go on") + veil, NOTHING, NOTHING), twice("renamed-mended", button("Next") + veil, button("Go on"), NOTHING, { ...NOTHING, ...known })]);
+  assert.deepEqual([covered.code, covered.was], [1, ["unclear: Cannot be pressed: b"]], covered.out);
+  assert.match(covered.md, /could not be pressed at this size today/);
+  assert.deepEqual([mended.code, mended.was], [0, ["fixed: Cannot be pressed: b"]], mended.out);
+});
+
 test("a layout problem that was reported again without being confirmed is unclear; other reports on that screen do not hold it back", async () => {
   const page = `<h1>hi</h1><button onclick="document.body.append('x')">Next</button>`, was = (r: { was: string[] }) => r.was.map((w) => w.split(":")[0]).sort();
   const [struck, unseen, other, meant] = await Promise.all([twice("t-struck", page, page, {}, { ...STRUCK, ...PAIR }), twice("t-unseen", page, page, {}, { ...UNSEEN, ...PAIR }),

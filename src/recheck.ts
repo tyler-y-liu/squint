@@ -12,6 +12,8 @@ import type { Finding, Shot } from "./types.ts";
 /** What became of the problems of an earlier run. */
 export type Since = { file: string; fixed: Past[]; still: Past[]; unclear: Past[] };
 export type Past = { title: string; severity: Finding["severity"]; findings: Finding[]; why: string };
+/** Has this step of the walk been carried out today, at this size? */
+export type Done = (size: string, stop: number) => boolean;
 export type State = { state: keyof Omit<Since, "file">; why: string };
 
 const SYSTEM = `Some time ago mistakes were reported on a website, and since then the owner may have fixed them. You get each old report with its photo from that time, the place outlined in red, and photos of the same screen as it is today.
@@ -89,9 +91,9 @@ export async function revisit(old: SiteRun, oldRoot: string, shots: Shot[], stat
 
 /**
  * Sorts the old problems into fixed, still there and unclear. `known`: which of today's reports are old ones, missing when that was not found out.
- * `whole`: the sizes at which the whole walk was repeated. Only where an error was seen before does its absence mean that it is gone. `doubtful`: what today's run noticed but did not count, in words or as reports. `uncounted`: today's reports that were struck out or got no second look.
+ * `whole`: the sizes at which the whole walk was repeated. Only where an error was seen before does its absence mean that it is gone. `doubtful`: what today's run noticed but did not count, in words or as reports. `done`: which presses worked today. `uncounted`: today's reports that were struck out or got no second look.
  */
-export function sortOld(old: SiteRun, file: string, states: Map<Finding, State>, issues: Issue[], whole: Set<string>, doubtful: (string | Finding)[], uncounted: Finding[], known?: Pair[]): Since {
+export function sortOld(old: SiteRun, file: string, states: Map<Finding, State>, issues: Issue[], whole: Set<string>, done: Done, doubtful: (string | Finding)[], uncounted: Finding[], known?: Pair[]): Since {
   const noticed = old.issues.flatMap((i) => i.findings).filter((f) => f.source === "press" || f.source === "browser");
   for (const f of noticed) {
     const what = f.title.match(/[“「](.+?)[”」]/)?.[0] ?? f.title;
@@ -102,6 +104,9 @@ export function sortOld(old: SiteRun, file: string, states: Map<Finding, State>,
       : looked ? { state: "fixed", why: t("It did not come up again.", "这次没再出现。") }
       : { state: "unclear", why: t("The walk was not repeated to the end at any size it was seen at.", "见过它的那些尺寸，这次都没走完。") });
   }
+  // A see-through layer is in no photo. What could not be pressed is mended when it could be, not when it looks fine or is called something else.
+  for (const i of old.issues) for (const f of i.findings) if (f.source === "replay" && !f.below && states.get(f)?.state === "fixed" && !done(f.size, f.stop))
+    states.set(f, { state: "unclear", why: t("It looks fine in the photos, but the control could not be pressed at this size today, or was not found there.", "照片上看着正常，但这次在这个尺寸按不到，或者没找到这个按钮。") });
   const out: Since = { file, fixed: [], still: [], unclear: [] }, before = old.issues.flatMap((i) => i.findings);
   const linked = known ?? certain([...issues, ...alone(uncounted)], old.issues);
   // Without the pairs, any of today's reports that is not surely another one may be the one in question.
@@ -129,9 +134,9 @@ export function sortOld(old: SiteRun, file: string, states: Map<Finding, State>,
 const alone = (list: Finding[]): Issue[] => list.map((f) => ({ title: f.title, severity: f.severity, findings: [f] }));
 
 /** The same when all is done, with today's problems marked as old or new. */
-export async function settleAccounts(old: SiteRun, file: string, states: Map<Finding, State>, issues: Issue[], whole: Set<string>, doubtful: (string | Finding)[], uncounted: Finding[], failed: (why: string) => void): Promise<Since> {
+export async function settleAccounts(old: SiteRun, file: string, states: Map<Finding, State>, issues: Issue[], whole: Set<string>, done: Done, doubtful: (string | Finding)[], uncounted: Finding[], failed: (why: string) => void): Promise<Since> {
   let known: Pair[] | undefined;
   try { known = await pairs([...issues, ...alone(uncounted)], old.issues); } catch (e) { failed(t(`could not tell which problems are new: ${e}`, `没分清哪些是新问题：${e}`)); }
   if (known) for (const i of issues) i.since = known.some(([t]) => t === i) ? "still" : "new";
-  return sortOld(old, file, states, issues, whole, doubtful, uncounted, known);
+  return sortOld(old, file, states, issues, whole, done, doubtful, uncounted, known);
 }
