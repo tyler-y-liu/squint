@@ -76,12 +76,18 @@ export async function revisit(old: SiteRun, oldRoot: string, shots: Shot[], fail
 
 /**
  * Sorts the old problems into fixed, still there and unclear, and marks today's as old or new.
- * `complete`: the whole walk was repeated on the ordinary phone, so an error that did not come up is really gone. `doubtful`: what today's run noticed but did not count.
+ * `whole`: the sizes at which the whole walk was repeated. Only where an error was seen before does its absence mean that it is gone. `doubtful`: what today's run noticed but did not count.
  */
-export async function settleAccounts(old: SiteRun, file: string, states: Map<Finding, State>, issues: Issue[], complete: boolean, doubtful: string[], failed: (why: string) => void): Promise<Since> {
-  for (const f of old.issues.flatMap((i) => i.findings)) if (f.source === "press" || f.source === "browser") {
+export async function settleAccounts(old: SiteRun, file: string, states: Map<Finding, State>, issues: Issue[], whole: Set<string>, doubtful: string[], failed: (why: string) => void): Promise<Since> {
+  const noticed = old.issues.flatMap((i) => i.findings).filter((f) => f.source === "press" || f.source === "browser");
+  for (const f of noticed) {
     const what = f.title.match(/[“「](.+?)[”」]/)?.[0] ?? f.title;
-    states.set(f, complete && !doubtful.some((d) => d.includes(what)) ? { state: "fixed", why: t("It did not come up again.", "这次没再出现。") } : { state: "unclear", why: "" });
+    // The grouping may have failed that time, so more than one old problem can have this title.
+    if (issues.some((i) => i.findings.some((x) => x.source === f.source && x.title === f.title))) { states.set(f, { state: "still", why: t("It came up again.", "这次又出现了。") }); continue; }
+    const looked = noticed.some((o) => o.title === f.title && whole.has(o.size));
+    states.set(f, doubtful.some((d) => d.includes(what)) ? { state: "unclear", why: t("It was noticed again but not counted, see under “Not covered”.", "这次又见到，但没算进去，见「没覆盖到的地方」。") }
+      : looked ? { state: "fixed", why: t("It did not come up again.", "这次没再出现。") }
+      : { state: "unclear", why: t("The walk was not repeated to the end at any size it was seen at.", "见过它的那些尺寸，这次都没走完。") });
   }
   let known = new Map<Issue, Issue>(), paired = true;
   try { known = await pairs(issues, old.issues); } catch (e) { paired = false; failed(t(`could not tell which problems are new: ${e}`, `没分清哪些是新问题：${e}`)); }

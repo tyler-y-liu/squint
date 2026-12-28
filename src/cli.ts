@@ -239,7 +239,7 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
     const real = [...all.filter((f) => f.verdict === "real"), ...sure.flat()];
     r.issues = await merge(real).catch((e) => { gap(t(`could not be grouped, so one problem may be listed several times: ${e}`, `没能归类，同一个毛病可能重复列出：${e}`)); return assemble(real, []); });
     if (before) {
-      const whole = replays.some((p) => p.size === ref && !p.missed && !p.stoppedAt), doubtful = [...unsure, ...replays.flatMap((p) => p.ours), ...r.unchecked.map((f) => f.title)];
+      const whole = new Set(replays.filter((p) => !p.missed && !p.stoppedAt).map((p) => p.size.name)), doubtful = [...unsure, ...replays.flatMap((p) => p.ours), ...r.unchecked.map((f) => f.title)];
       r.since = await settleAccounts(before.run, before.file, states!, r.issues, whole, doubtful, undone);
     }
     r.failed = null;

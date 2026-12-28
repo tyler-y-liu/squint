@@ -37,6 +37,23 @@ test("an old problem on a screen that was not reached is unclear, never fixed", 
   assert.deepEqual([since!.fixed.length, since!.unclear.length], [0, 2]);
 });
 
+test("an error seen only on large screens is not called fixed by a recheck that looked at a small one", async () => {
+  const site = createServer((q, res) => { if (q.url === "/") res.setHeader("content-type", "text/html").end(`<meta name="viewport" content="width=device-width"><h1>hi</h1><script>if (innerWidth > 700) new Image().src = "/wide.png"</script>`); else res.writeHead(404).end(); });
+  await new Promise<void>((r) => site.listen(0, "127.0.0.1", r));
+  const old = await run("large", "", `http://127.0.0.1:${(site.address() as AddressInfo).port}/`, "--sizes", "padl,desk"), file = join(old.dir, "m.json");
+  const of = async (sizes: string) => {
+    const out = join(dir, `large-${sizes}`);
+    await squint(["recheck", file, "--sizes", sizes, "--out", out]);
+    const { since } = JSON.parse(readFileSync(join(out, "m.json"), "utf8")) as SiteRun;
+    return (["fixed", "still", "unclear"] as const).filter((k) => since![k].some((p) => p.title.includes("/wide.png")));
+  };
+  const [small, same] = await Promise.all([of("tiny"), of("padl,desk")]);
+  site.removeAllListeners("request").on("request", (_, res) => res.end("<h1>hi</h1>"));
+  const mended = await of("desk");
+  site.close();
+  assert.deepEqual([small, same, mended], [["unclear"], ["still"], ["fixed"]]);
+});
+
 test("an error the browser reports can be accepted by its address, and only that one", async () => {
   const page = (q: { url?: string }, res: ServerResponse) => { if (q.url === "/broken") { res.end(`<h1>hi</h1><img src="/old.png"><img src="/new.png">`); } else if (q.url!.endsWith(".png")) res.writeHead(404).end(); };
   const site = createServer(page), file = join(dir, "accept.txt");
