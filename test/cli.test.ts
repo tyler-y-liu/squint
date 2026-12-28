@@ -168,3 +168,10 @@ test("asking for help is not an error, and a mistyped option is explained withou
   assert.match(typo.out, /--stepz/);
   assert.doesNotMatch(typo.out, /\bat .*:\d+:\d+/);
 });
+
+test("a second site is refused instead of being left out without a word", async () => {
+  const out = join(dir, "two"), r = await squint(["run", `a=${home}`, `b=${home}`, "--walk", walk, "--sizes", "tiny", "--out", out]);
+  assert.equal(r.code, 2, r.out);
+  assert.match(r.out, /one site at a time.*b=/);
+  assert.ok(!existsSync(out));
+});

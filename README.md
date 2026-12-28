@@ -29,6 +29,8 @@ npx github:tyler-y-liu/squint run mysite=https://example.com
 
 When it is done it prints where the report is: `runs/latest/report.html`.
 
+One run is for one site. To have several in one report, run them one after another with the same `--out`.
+
 If you do not have Chrome, run `npx playwright-core@1.64.0 install chromium` once. squint has only been run on macOS.
 
 ## What it costs

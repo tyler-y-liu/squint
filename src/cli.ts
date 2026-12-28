@@ -92,6 +92,8 @@ if (values.ignore !== undefined) {
 /** An earlier run that is to be repeated. */
 type Before = { run: SiteRun; file: string; root: string };
 
+if (command === "run" && positionals.length > 2) stop(`squint run takes one site at a time; left over: ${positionals.slice(2).join(" ")}. To have several sites in one report, run them one after another with the same --out.`);
+
 const NAMED = /^[\w-]+=https?:\/\//;
 if (command === "recheck" && arg && (!positionals[2] || NAMED.test(positionals[2]))) {
   const before = earlier(arg);
