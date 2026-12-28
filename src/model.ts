@@ -14,6 +14,11 @@ const CLI = env.SQUINT_CLAUDE ?? (existsSync(INSTALLED) ? INSTALLED : "claude");
 const API = env.SQUINT_API_URL?.replace(/\/+$/, "");
 const model = (small?: boolean) => (small && env.SQUINT_SMALL_MODEL) || env.SQUINT_MODEL || (small ? "claude-sonnet-5-6" : "claude-opus-5-6");
 export const usage = { calls: 0, listUsd: 0, tokens: 0 };
+/** Set once from the command line. */
+export const budget = { usd: Infinity };
+/** Has this share of the money gone? The walk and the first look stop early, so that something is left for checking what was found. */
+export const gone = (share: number): boolean => usage.listUsd >= budget.usd * share;
+export class OverBudget extends Error { constructor() { super(`the limit of $${budget.usd} was reached`); } }
 
 /** What is wrong with the model settings, before anything is spent. */
 export const misconfigured = (): string | null => (API && !env.SQUINT_MODEL ? "SQUINT_API_URL is set, so SQUINT_MODEL must name a model that can look at images." : null);
@@ -114,6 +119,7 @@ export function parseReply(text: string, schema: object): unknown {
 }
 
 export async function ask<T>(a: Ask): Promise<T> {
+  if (gone(1)) throw new OverBudget();
   if (!API) { try { return await viaClaude<T>(a); } catch { return viaClaude<T>(a); } }
   for (let plain = false, busy = 0, failed = 0; ; ) {
     try { return await viaApi<T>(a, plain); }

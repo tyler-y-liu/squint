@@ -2,7 +2,7 @@
 
 Finds the layout mistakes your site has on screens you did not check: a button pushed below the fold, a timer lying on the heading, text cut off by its own card.
 
-squint opens your site in a real browser, walks through it like a visitor, repeats the same walk at six screen sizes, and has Claude look at every photo. Each report then gets a second look in a fresh session, by a reviewer told to prove it wrong. What survives goes into one HTML page with the place outlined in red.
+squint opens your site in a real browser, walks through it like a visitor, repeats the same walk at seven screen sizes from a small phone to a computer, and has Claude look at every photo. Each report then gets a second look in a fresh session, by a reviewer told to prove it wrong. What survives goes into one HTML page with the place outlined in red.
 
 On the way it also notices things that are broken: a button that does nothing when pressed, a link to a missing page, a file that does not load, an error in the page's code.
 
@@ -35,10 +35,31 @@ If you do not have Chrome, run `npx playwright-core@1.64.0 install chromium` onc
 
 Every photo is one model call, plus some for walking and for checking what was found. With Claude Code this counts against your plan or API account. On my own sites a run mostly came to between $0.20 and $2 at list price; two very thorough ones came to about $5.50. The total is printed at the end.
 
-To spend less, look at fewer sizes or walk a shorter way:
+To spend less, look at fewer sizes, walk a shorter way or set a limit:
 
 ```bash
-npx github:tyler-y-liu/squint run mysite=https://example.com --sizes tiny,land --steps 10
+npx github:tyler-y-liu/squint run mysite=https://example.com --sizes tiny,land --steps 10 --max-usd 1
+```
+
+`--quick` leaves out screens that closely resemble one already looked at. Tried on two old runs with many similar screens, it would have looked at 58% fewer photos and missed 3 of 12 problems, two of them small.
+
+## Check a fix
+
+```bash
+npx github:tyler-y-liu/squint recheck runs/latest/mysite.json
+```
+
+This repeats the same walk at the same sizes and sorts the earlier problems into fixed, still there and could not be told. Problems that were not there before are marked as new. Add `mysite=http://localhost:3000` to check another address, and `--only-old` to see to the old problems only, which costs less. The results go to `runs/recheck`.
+
+## For a coding agent, or in CI
+
+Next to `report.html` there is `report.md`: the same problems in words, each with the element it was seen on.
+
+`--fail-on blocks` ends with exit code 3 when something gets in a visitor's way (`ugly` and `minor` are stricter). Things that are on purpose go into a text file, one plain sentence a line, given with `--ignore`:
+
+```
+# squint-ignore.txt
+The close button floats over the table on purpose.
 ```
 
 ## Options
@@ -46,7 +67,12 @@ npx github:tyler-y-liu/squint run mysite=https://example.com --sizes tiny,land -
 | Option | Default | |
 |---|---|---|
 | `--steps` | `30` | How many actions to take while walking the site |
-| `--sizes` | all | Sizes to inspect besides the ordinary phone: `tiny`, `short`, `land`, `padp`, `padl`. A site that must be held sideways has `lands`, `land` and `padl`. |
+| `--sizes` | all | Sizes to inspect besides the ordinary phone: `tiny`, `short`, `land`, `padp`, `padl`, `desk`. A site that must be held sideways has `lands`, `land`, `padl` and `desk`. |
+| `--also` | | More to inspect: `wide` (a large computer screen), `bigtext` (text at 130% in the phone's settings), `dark`, `safari`. Each costs as much as another size. |
+| `--quick` | | Leave out screens that resemble one already looked at |
+| `--ignore` | | A text file with what is on purpose |
+| `--fail-on` | | Exit with 3 for problems this bad or worse: `blocks`, `ugly`, `minor` |
+| `--max-usd` | | Stop spending at about this list price. With Claude Code only. |
 | `--out` | `runs/latest` | Where results go |
 | `--walk` | | Repeat a saved walk (`<out>/<name>/walk.json`) instead of exploring. Use it to check a fix. |
 | `--auth` | | A saved sign-in, see below |
@@ -54,7 +80,7 @@ npx github:tyler-y-liu/squint run mysite=https://example.com --sizes tiny,land -
 | `--lang` | `en` | Language of the report: `en` or `zh` |
 | `--locale` | `en-US` | Browser language the site sees. Defaults to `zh-HK` with `--lang zh`, and to the saved walk's own language with `--walk`. |
 
-The exit code is 0 when every photo was looked at and every report got its second look, 1 when something was missed, and 2 for wrong usage. Finding problems does not change it.
+The exit code is 0 when every photo was looked at and every report got its second look, 1 when something was missed, and 2 for wrong usage. Finding problems does not change it, unless you ask for that with `--fail-on`.
 
 ## Pages behind a sign-in
 
@@ -94,6 +120,8 @@ The photos are sent to Claude, or to the service you chose, so do not point it a
 - **A button or link that does nothing.** On the ordinary phone every press is watched for any answer at all: a change on the page, a sound, a request, something stored or opened. If there is none, squint presses again in a new session, and the second reviewer decides whether a visitor would have expected something.
 - **Errors the browser reports:** links to pages that answer 404 or 500, pictures, scripts, styles, fonts and sounds that do not load, and uncaught errors in the page's code. No model is asked. An error is listed when it came up at two sizes or more; one seen once is mentioned under "Not covered".
 
+Two more things are measured on every photographed screen and listed apart, because nobody judged them: controls under 24 px that sit right next to another one, and text with less than 3:1 contrast on a plain background.
+
 What it cannot tell you:
 
 - Whether a button does the *right* thing. If anything at all happens, squint takes it for an answer.
@@ -123,9 +151,9 @@ Read these numbers with care:
 
 ## Limits
 
-- Only the first six screenfuls of a long page are looked at.
+- Of a page longer than six screenfuls, six are looked at: the first four, and the two that measure worst. Up to 40 are measured.
 - Anything that needs saving to a server will fail, because writes are refused.
-- It emulates phones and tablets in Chromium. Bugs that only Safari has will not show.
+- It emulates phones and tablets in Chromium. `--also safari` uses WebKit, which is close to Safari but not the same as an iPhone. It needs `npx playwright-core@1.64.0 install webkit` once.
 - The walk is chosen by a model, so two runs can visit different screens. The report lists what was not covered.
 
 ## Working on it

@@ -1,53 +1,20 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, test } from "node:test";
 import type { SiteRun } from "../src/cli.ts";
 import { render } from "../src/report.ts";
+import { dir, home, run, server, squint, walk } from "./program.ts";
 
-const dir = mkdtempSync(join(tmpdir(), "squint-cli-")), stub = join(dir, "claude"), walk = join(dir, "walk.json");
-let server: Server, home = "";
-
-before(async () => {
-  // Stands in for the model: answers by the shape it is asked for, and fails on the stage named in FAIL.
-  writeFileSync(stub, `#!/usr/bin/env node
-const s = process.argv[process.argv.indexOf("--json-schema") + 1]; let n = "";
-if (process.env.ASKED) require("node:fs").appendFileSync(process.env.ASKED, s + "\\n");
-process.stdin.on("data", (d) => (n += d)).on("end", () => {
-  const stage = s.includes('"findings"') ? "look" : s.includes('"verdicts"') ? "confirm" : "merge";
-  const reply = { look: { findings: [{ title: "t", detail: "d", severity: "blocks", tile: 7, box: [0, 0, 50, 50] }] },
-    confirm: { verdicts: [{ n: 0, sameScreen: process.env.FAIL !== "screen", real: true, reason: "r", severity: "ugly" }] }, merge: { groups: [] } }[stage];
-  console.log(JSON.stringify(process.env.FAIL === stage ? { result: "usage limit reached" } : { structured_output: reply, total_cost_usd: 0 }));
-});`);
-  chmodSync(stub, 0o755);
-  server = createServer((_, res) => res.setHeader("content-type", "text/html").end("<h1>hi</h1>"));
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  home = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
-  writeFileSync(walk, JSON.stringify({ site: "old", url: "http://127.0.0.1:9/", sideways: false, notes: [], stops: [{ screen: "home", capture: true, next: null }], locale: "en-US", lang: "en" }));
-});
 after(() => server.close());
-
-const squint = (args: string[], fail = "", asked = "", env = {}) => new Promise<{ code: number | null; out: string }>((resolve) => {
-  const p = spawn(process.execPath, ["src/cli.ts", ...args], { env: { ...process.env, SQUINT_CLAUDE: stub, FAIL: fail, ASKED: asked, ...env } });
-  let out = "";
-  p.stdout.on("data", (d) => (out += d)); p.stderr.on("data", (d) => (out += d));
-  p.on("close", (code) => resolve({ code, out }));
-});
-const run = async (name: string, fail = "", url = home, ...more: string[]) => {
-  const out = join(dir, name);
-  const r = await squint(["run", `m=${url}`, "--walk", walk, "--out", out, ...more], fail, `${out}.asked`);
-  return { ...r, dir: out, json: JSON.parse(readFileSync(join(out, "m.json"), "utf8")) };
-};
 
 test("a saved walk is run against the address given now, and a wrong image number does not lose a finding", async () => {
   const r = await run("ok");
   assert.equal(r.code, 0, r.out);
-  assert.deepEqual([r.json.inspected, r.json.photographed, r.json.failed], [6, 6, null]);
-  assert.equal(r.json.issues.flatMap((i: { findings: unknown[] }) => i.findings).length, 6);
+  assert.deepEqual([r.json.inspected, r.json.photographed, r.json.failed], [7, 7, null]);
+  assert.equal(r.json.issues.flatMap((i: { findings: unknown[] }) => i.findings).length, 7);
   // Nobody has to know a second command to see what was found.
   assert.ok(existsSync(join(r.dir, "report.html")));
   assert.equal((await squint(["report", r.dir])).code, 0);
@@ -56,19 +23,19 @@ test("a saved walk is run against the address given now, and a wrong image numbe
 test("when the model answers nothing, the run fails and the report does not claim that screens were looked at", async () => {
   const r = await run("nolook", "look");
   assert.equal(r.code, 1);
-  assert.deepEqual([r.json.inspected, r.json.photographed, r.json.gaps.length], [0, 6, 6]);
+  assert.deepEqual([r.json.inspected, r.json.photographed, r.json.gaps.length], [0, 7, 7]);
   await squint(["report", r.dir]);
-  assert.match(readFileSync(join(r.dir, "report.html"), "utf8"), /Looked at 0 photographed screens \(of 6;/);
+  assert.match(readFileSync(join(r.dir, "report.html"), "utf8"), /Looked at 0 photographed screens \(of 7;/);
 });
 
 test("confirmed problems survive a failed grouping step", async () => {
   const r = await run("nomerge", "merge");
-  assert.equal(r.json.issues.length, 6);
+  assert.equal(r.json.issues.length, 7);
 });
 
 test("a report that was judged on the wrong screen is unchecked, not dismissed", async () => {
   const r = await run("wrongscreen", "screen");
-  assert.deepEqual([r.code, r.json.rejected.length, r.json.unchecked.length], [1, 0, 6]);
+  assert.deepEqual([r.code, r.json.rejected.length, r.json.unchecked.length], [1, 0, 7]);
 });
 
 test("a run that breaks replaces the older good result, so nobody reads a stale one", async () => {
@@ -94,7 +61,7 @@ test("a report is in one language throughout, and the reviewer is asked to write
   assert.doesNotMatch(en.asked, /Chinese/);
   assert.match(en.asked, /plain English/);
   // report was not told the language: it follows the run.
-  assert.match(zh.page, /找到 6 个问题/);
+  assert.match(zh.page, /找到 7 个问题/);
   assert.match(zh.asked, /plain simplified Chinese/);
   assert.doesNotMatch(zh.asked, /English/);
 });
@@ -138,7 +105,7 @@ test("an unknown report language is refused", async () => {
 test("only the chosen sizes are looked at, and the report says which were left out", async () => {
   const r = await run("sizes", "", home, "--sizes", "tiny,land");
   assert.deepEqual([r.code, r.json.photographed], [0, 3]);
-  assert.match(r.json.gaps.join(), /short, padp, padl/);
+  assert.match(r.json.gaps.join(), /short, padp, padl, desk/);
   assert.equal((await squint(["run", `m=${home}`, "--sizes", "tiny,huge"])).code, 2);
 });
 

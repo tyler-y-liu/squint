@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { chmodSync, writeFileSync } from "node:fs";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
+import { chromium, webkit, type Browser, type BrowserContext, type Page } from "playwright-core";
 import { codeFault, loadFault, sameSite, type Fault } from "./faults.ts";
 import { count as plural, output, quote, t } from "./lang.ts";
-import { locate, patiently } from "./locate.ts";
-import { countCalls, listControls, markControl, measure, pendingImages, scrollMain } from "./page-scripts.ts";
+import { locate, patiently, renamed } from "./locate.ts";
+import { audit, countCalls, listControls, markControl, measure, pendingImages, scrollMain } from "./page-scripts.ts";
 import type { Act, Box, Size, Tile } from "./types.ts";
 
 export const MAX_TILES = 6;
@@ -22,6 +22,15 @@ export async function launch(headless = true): Promise<Browser> {
       if (!String(e).includes("is not found")) throw e;
       throw new Error("no browser found. Install Google Chrome, or run: npx playwright-core@1.64.0 install chromium");
     }
+  }
+}
+
+/** Safari's engine, or as near to it as there is outside Apple's own devices. */
+export async function launchWebkit(): Promise<Browser> {
+  try { return await webkit.launch(); }
+  catch (e) {
+    if (!String(e).includes("Executable doesn't exist")) throw e;
+    throw new Error("Safari's engine is not installed. Run once: npx playwright-core@1.64.0 install webkit");
   }
 }
 
@@ -72,7 +81,9 @@ const COUNTER = /\b(track|tracking|telemetry|metrics?|collect|beacon|funnel|even
 /** Development servers use a socket to reload the page after an edit. The site itself does not need it. */
 const RELOADER = /webpack-hmr|__webpack|livereload|^wss?:\/\/[^/]+\/\?token=/;
 const inFlight = new WeakMap<Page, Set<object>>();
-type Log = { faults: Fault[]; refused: boolean; socket: boolean; visiting: boolean };
+type Log = { faults: Fault[]; refused: boolean; socket: boolean; visiting: boolean; touch: boolean;
+  /** How often a missing control was looked for under another name. */
+  asked: number };
 const logs = new WeakMap<Page, Log>();
 /** Has squint refused a write that this site may have needed? */
 export const doubt = (page: Page): boolean => logs.get(page)!.refused;
@@ -84,11 +95,11 @@ const view = (page: Page) => page.evaluate(() => ({ W: Math.round(visualViewport
 
 export async function open(browser: Browser, size: Size, home: string, dpr = size.dpr): Promise<{ ctx: BrowserContext; page: Page; settled: Settled }> {
   const ctx = await browser.newContext({
-    viewport: { width: size.width, height: size.height }, deviceScaleFactor: dpr, isMobile: size.mobile, hasTouch: size.mobile, locale: output.locale, storageState: access.state,
+    viewport: { width: size.width, height: size.height }, deviceScaleFactor: dpr, isMobile: size.mobile, hasTouch: size.mobile, colorScheme: size.dark ? "dark" : "light", locale: output.locale, storageState: access.state,
     // The filter below does not see what a service worker or a shared worker sends.
     serviceWorkers: "block",
   });
-  const log: Log = { faults: [], refused: false, socket: false, visiting: false }, refused = new WeakSet<object>();
+  const log: Log = { faults: [], refused: false, socket: false, visiting: false, touch: size.mobile, asked: 0 }, refused = new WeakSet<object>();
   try {
     await ctx.route("**/*", (r) => {
       const q = r.request();
@@ -101,6 +112,12 @@ export async function open(browser: Browser, size: Size, home: string, dpr = siz
     // The filter above does not see sockets, and a socket can write.
     await ctx.routeWebSocket(/.*/, (ws) => { if (sameSite(ws.url(), home) && !RELOADER.test(ws.url())) log.socket = true; return ws.close(); });
     await ctx.addInitScript(countCalls);
+    // What a phone does with its text size setting. The site's own text-size-adjust does not stop the setting, so it must not win here.
+    if (size.text) await ctx.addInitScript((percent) => {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(`*{-webkit-text-size-adjust:${percent}%!important;text-size-adjust:${percent}%!important}`);
+      document.adoptedStyleSheets = [sheet];
+    }, size.text);
     // Seeded randomness: the same walk has to reach the same screens at every size.
     await ctx.addInitScript(() => {
       Reflect.deleteProperty(window, "SharedWorker");
@@ -174,6 +191,13 @@ export class ActError extends Error {
 }
 
 async function hold(page: Page, at: { x: number; y: number }, seconds: number): Promise<void> {
+  // A computer has no finger, and only Chrome lets a program keep one down.
+  if (!logs.get(page)?.touch || page.context().browser()?.browserType().name() !== "chromium") {
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    await page.waitForTimeout(Math.min(Math.max(seconds, 0.5), 10) * 1000);
+    return page.mouse.up();
+  }
   const cdp = await page.context().newCDPSession(page);
   try {
     await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
@@ -234,10 +258,16 @@ async function press(page: Page, act: Exclude<Act, { do: "goto" | "wait" }>): Pr
   if (act.do === "tap" || act.do === "hold") {
     const at = await locate(page, act);
     if (!at) throw new ActError("missing", `${quote(act.what)} is not on this screen`);
-    if (act.do === "tap") await page.touchscreen.tap(at.x, at.y);
+    if (act.do === "tap") await (logs.get(page)?.touch ? page.touchscreen.tap(at.x, at.y) : page.mouse.click(at.x, at.y));
     else await hold(page, at, act.seconds);
   } else {
-    const found = await patiently(() => page.evaluate(markControl, act.el), (f) => f === "ok");
+    let found = await patiently(() => page.evaluate(markControl, act.el), (f) => f === "ok");
+    // Other sizes often call the same control something else, "Menu" for one. Where the walk is lost anyway, three questions are enough.
+    const log = logs.get(page);
+    if (found === "missing" && log && log.asked++ < 3) {
+      const other = await renamed(page, act, await controls(page)).catch(() => null);
+      if (other) found = await page.evaluate(markControl, other);
+    }
     if (found !== "ok") throw new ActError(found, `${act.el.tag} "${act.el.name}" is ${found}`);
     const target = page.locator("[data-squint]");
     try {
@@ -252,21 +282,42 @@ async function press(page: Page, act: Exclude<Act, { do: "goto" | "wait" }>): Pr
 
 export const scrollTo = async (page: Page, y: number | null) => page.evaluate(scrollMain, { y, ...(await view(page)) });
 
+/** Screenfuls of a long page that are measured without being photographed. */
+const SURVEY = 40;
+/** Measurements that point at a mistake more often than the rest. */
+const TELLING = ["past-screen-edge", "text-clipped", "words-over-picture"];
+
+/** Which screenfuls of a page that is too long to photograph whole: the first ones, then those where the measurements look worst, else the middle and the end. */
+export function worthwhile(count: number, max: number, scores: Map<number, number>): number[] {
+  if (count <= max) return Array.from({ length: count }, (_, i) => i);
+  const first = Array.from({ length: max - 2 }, (_, i) => i);
+  const worst = [...scores].filter(([i, n]) => i >= max - 2 && n > 0).sort((a, b) => b[1] - a[1]).map(([i]) => i);
+  const rest = [...new Set([...worst, count - 1, Math.floor((max - 2 + count - 1) / 2)])].slice(0, 2);
+  return [...first, ...rest].sort((a, b) => a - b);
+}
+
 export async function photograph(page: Page, base: string, max = MAX_TILES): Promise<{ tiles: Tile[]; gaps: string[] }> {
   const start = await scrollTo(page, null), gaps: string[] = [];
   const step = Math.round(start.view * 0.88);
   const count = start.full > start.view + 8 ? 1 + Math.ceil((start.full - start.view) / step) : 1;
-  const tiles: Tile[] = [];
-  for (let i = 0; i < Math.min(count, max); i++) {
+  const scores = new Map<number, number>(), measured = Math.min(count, SURVEY);
+  if (count > max) for (let i = max - 2; i < measured; i++) {
+    await scrollTo(page, i * step);
+    await page.waitForTimeout(120);
+    scores.set(i, (await page.evaluate(measure, await view(page))).filter((h) => TELLING.includes(h.kind)).length);
+  }
+  const chosen = worthwhile(count, max, scores), tiles: Tile[] = [];
+  for (const [n, i] of chosen.entries()) {
     let top = start.top;
     if (count > 1) { top = (await scrollTo(page, i * step)).top; if ((await settle(page, 5000, 900)) === "loading") gaps.push(t(`pictures on screenful ${i + 1} had not finished loading`, `第 ${i + 1} 屏的图没加载完`)); }
-    if (i && top <= tiles[i - 1]!.scrollY) break;
-    const file = `${base}-${i}.png`;
+    if (n && top <= tiles[n - 1]!.scrollY) break;
+    const file = `${base}-${n}.png`;
     writeFileSync(file, await page.screenshot());
-    tiles.push({ file, scrollY: top, hints: await page.evaluate(measure, await view(page)) });
+    const seen = await view(page);
+    tiles.push({ file, scrollY: top, at: start.full > start.view ? Math.min(1, top / (start.full - start.view)) : 0, hints: await page.evaluate(measure, seen), facts: await page.evaluate(audit, { ...seen, touch: !!logs.get(page)?.touch }) });
   }
   if (count > 1) await scrollTo(page, start.top);
-  if (count > max) gaps.push(t(`too long: the last ${plural(count - max, "screenful")} not looked at`, `太长，后面 ${count - max} 屏没看`));
+  if (count > max) gaps.push(t(`long page: ${tiles.length} of ${count} screenfuls looked at, the others ${measured < count ? `only measured, and those after number ${measured} not even that` : "only measured"}`, `页面很长：${count} 屏里看了 ${tiles.length} 屏，其余只量了尺寸${measured < count ? `，第 ${measured} 屏以后连尺寸也没量` : ""}`));
   // Content that is too wide also stops the browser from scrolling all the way down.
   else if (tiles.at(-1)!.scrollY + start.view < start.full - 8) gaps.push(t("the very bottom could not be scrolled to, so it was not photographed", "最下面一截滚不到，没拍"));
   if (start.others) gaps.push(t(`${plural(start.others, "more area")} with its own scrolling: only the visible part was looked at`, `还有 ${start.others} 块自己能滚的区域，只看了露出来的部分`));

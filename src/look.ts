@@ -1,7 +1,7 @@
 import { quote, t } from "./lang.ts";
 import { ask, type Part } from "./model.ts";
-import { sizeOf } from "./sizes.ts";
-import type { Box, Finding, Shot, Size } from "./types.ts";
+import { about, sizeOf } from "./sizes.ts";
+import type { Box, Finding, Shot, Size, Tile } from "./types.ts";
 
 const SYSTEM = `You inspect screenshots of a website for things that are visibly BROKEN at one screen size.
 You usually get the same screen on the reference device first, for comparison, then the size under inspection, one image per scroll position. The reference can be wrong too: a clear mistake that shows on both is still a mistake.
@@ -47,15 +47,17 @@ export function toCssBox([l, t, r, b]: [number, number, number, number], size: S
   return { x, y, w: Math.max(Math.abs(cx(r) - cx(l)), 4), h: Math.max(Math.abs(cy(b) - cy(t)), 4) };
 }
 
+/** The photo of the reference device that shows the same part of the page. */
+export const beside = (ref: Shot, at: number): Tile => ref.tiles.reduce((a, b) => (Math.abs(b.at - at) < Math.abs(a.at - at) ? b : a));
+
 export async function look(shot: Shot, ref: Shot | undefined, isReference: boolean): Promise<Finding[]> {
   const size = sizeOf(shot.size);
   const parts: Part[] = [];
   if (ref) {
-    parts.push({ text: `Reference device, screen "${shot.screen}":` });
-    for (const t of ref.tiles.slice(0, 3)) parts.push({ image: t.file });
+    for (const t of new Set(shot.tiles.map((t) => beside(ref, t.at)))) parts.push({ text: `Reference device, screen "${shot.screen}", scrolled to ${Math.round(t.scrollY)}:` }, { image: t.file });
   }
   else parts.push({ text: `Screen "${shot.screen}". There is nothing to compare it with: ${isReference ? "this is the ordinary phone or tablet most people use" : "it could not be photographed on the reference device"}.` });
-  parts.push({ text: `Size under inspection: ${size.width}×${size.height} CSS px (images are ${size.width * size.dpr}×${size.height * size.dpr} px).` });
+  parts.push({ text: `Size under inspection: ${size.width}×${size.height} CSS px (images are ${size.width * size.dpr}×${size.height * size.dpr} px). ${about(size)}` });
   shot.tiles.forEach((t, i) => {
     parts.push({ text: `Image ${i}, scrolled to ${Math.round(t.scrollY)}:` }, { image: t.file });
     if (t.hints.length) parts.push({ text: "Measured (CSS px): " + t.hints.slice(0, 20).map((h) => `${h.kind} ${h.el} ${h.detail}`).join("; ") });

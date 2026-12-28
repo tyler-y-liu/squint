@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { webkit } from "playwright-core";
+import type { SiteRun } from "../src/cli.ts";
+import { dir, home, run, server, squint, walk } from "./program.ts";
+
+after(() => server.close());
+
+test("a recheck says what is fixed, what is still there and what is new, at the sizes of the earlier run", async () => {
+  const old = await run("first", "", home, "--sizes", "tiny,desk"), file = join(old.dir, "m.json");
+  assert.deepEqual([old.json.sizes, old.json.issues.length], [["tiny", "desk"], 3]);
+  const again = async (name: string, env = {}, ...more: string[]) => {
+    const out = join(dir, name), r = await squint(["recheck", file, `m=${home}`, "--out", out, ...more], "", "", env);
+    return { ...r, json: JSON.parse(readFileSync(join(out, "m.json"), "utf8")) as SiteRun, md: readFileSync(join(out, "report.md"), "utf8") };
+  };
+  const [plain, found, only] = await Promise.all([again("then"), again("then-again", { AGAIN: "1" }), again("then-only", {}, "--only-old", "--fail-on", "minor")]);
+  assert.deepEqual([plain.json.since!.fixed.length, plain.json.issues.map((i) => i.since), plain.json.photographed], [3, ["new", "new", "new"], 3], plain.out);
+  // Seen again by a reviewer who had not heard of it: the comparison of photos was wrong.
+  assert.deepEqual([found.json.since!.fixed.length, found.json.since!.still.length, found.json.issues.map((i) => i.since)], [2, 1, ["still", "new", "new"]]);
+  assert.deepEqual([only.code, only.json.issues.length, only.json.since!.fixed.length], [0, 0, 3], only.out);
+  assert.match(plain.md, /## Fixed/);
+  assert.equal((await squint(["recheck", file, "--out", old.dir])).code, 2);
+});
+
+test("an old problem on a screen that was not reached is unclear, never fixed", async () => {
+  const old = await run("lost", "", home, "--sizes", "tiny"), file = join(old.dir, "m.json");
+  const j = old.json as SiteRun;
+  j.issues.forEach((i) => i.findings.forEach((f) => (f.stop = 9)));
+  writeFileSync(file, JSON.stringify(j));
+  const out = join(dir, "lost-again");
+  await squint(["recheck", file, "--out", out]);
+  const { since } = JSON.parse(readFileSync(join(out, "m.json"), "utf8")) as SiteRun;
+  assert.deepEqual([since!.fixed.length, since!.unclear.length], [0, 2]);
+});
+
+test("--fail-on turns problems into an exit code of their own, and only bad enough ones", async () => {
+  const codes = await Promise.all(["blocks", "ugly"].map(async (s) => (await run(`fail-${s}`, "", home, "--sizes", "tiny", "--fail-on", s)).code));
+  assert.deepEqual(codes, [0, 3]);
+  assert.equal((await squint(["run", `m=${home}`, "--fail-on", "terrible"])).code, 2);
+});
+
+test("what the owner calls intended reaches the reviewer, without the comments in the file", async () => {
+  const file = join(dir, "ignore.txt"), told = join(dir, "heard.txt"), out = join(dir, "ignoring");
+  writeFileSync(file, "# ours\nThe close button floats on purpose\n\n");
+  await squint(["run", `m=${home}`, "--walk", walk, "--sizes", "tiny", "--out", out, "--ignore", file], "", "", { TOLD: told });
+  const said = readFileSync(told, "utf8");
+  assert.match(said, /these are on purpose[^"]*- The close button floats on purpose/);
+  assert.doesNotMatch(said, /# ours/);
+});
+
+test("when the money is used up the run stops looking, says so and does not pass for complete", async () => {
+  const out = join(dir, "poor"), r = await squint(["run", `m=${home}`, "--walk", walk, "--out", out, "--max-usd", "3"], "", "", { COST: "1" });
+  const j = JSON.parse(readFileSync(join(out, "m.json"), "utf8")) as SiteRun;
+  assert.equal(r.code, 1);
+  assert.ok(j.inspected < j.photographed && j.inspected > 0, r.out);
+  assert.match(j.gaps.join(), /limit of \$3/);
+  assert.equal((await squint(["run", `m=${home}`, "--max-usd", "lots"])).code, 2);
+});
+
+test("a site without dark colours is not looked at twice", async () => {
+  const r = await run("dark", "", home, "--sizes", "dark");
+  assert.deepEqual([r.code, r.json.photographed], [0, 1], r.out);
+  assert.match(r.json.gaps.join(), /same in dark mode/);
+});
+
+test("Safari's engine takes the same way through", { skip: !existsSync(webkit.executablePath()) && "not installed" }, async () => {
+  const r = await run("safari", "", home, "--sizes", "tiny", "--also", "safari");
+  assert.deepEqual([r.code, r.json.sizes, r.json.photographed, r.json.issues.length], [0, ["tiny", "safari"], 3, 3], r.out);
+});

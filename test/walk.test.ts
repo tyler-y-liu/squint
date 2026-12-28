@@ -21,7 +21,7 @@ process.env.SQUINT_CLAUDE = stub;
 const { launch, open, perform } = await import("../src/browser.ts");
 const { explore } = await import("../src/explore.ts");
 const { travel } = await import("../src/replay.ts");
-const { REFERENCE } = await import("../src/sizes.ts");
+const { REFERENCE, sizeOf } = await import("../src/sizes.ts");
 
 const model = (think: number, ...replies: object[]) => { writeFileSync(count, "0"); writeFileSync(script, JSON.stringify({ think, replies })); };
 const step = (index: number, more: object = {}) => ({ screen: "x", turn: false, do: "click", index, ...more });
@@ -33,6 +33,8 @@ before(async () => {
     "/ride": `<h1>start</h1><button onclick="this.remove();document.querySelector('h1').textContent='riding';setTimeout(()=>{document.body.innerHTML='<h1>question</h1><button>answer</button>'},6500)">go</button>`,
     "/level": `<h1>menu</h1><button onclick="this.remove();document.querySelector('h1').textContent='level'">start</button>`,
     "/late": `<body style="margin:0"><div id=b style="position:fixed;left:100px;top:100px;width:80px;height:80px"></div><script>setTimeout(()=>{b.onclick=()=>document.title='hit';b.style.background='#c00'},2500)</script>`,
+    "/menu": `<meta charset="utf-8"><h1>menu</h1><button>Search</button><button onclick="document.querySelector('h1').textContent='open'">All pages</button>`,
+    "/text": `<style>html{-webkit-text-size-adjust:100%}</style><p style="margin:0">${"some words ".repeat(80)}</p>`,
     "/pedal": `<body style="margin:0;height:100vh"><script>let t;ontouchstart=()=>t=Date.now();ontouchend=()=>document.title=Date.now()-t>1500?'drove':'nothing'</script>`,
   };
   site = createServer((q, res) => pages[q.url!]
@@ -92,4 +94,41 @@ test("holding keeps the finger down, which a tap does not", async () => {
   await perform(page, { do: "hold", what: "pedal", seconds: 2 }, home);
   assert.equal(await page.title(), "drove");
   await ctx.close();
+});
+
+test("a control with another name at this size is found once and pressed again on the second trip, but nothing is pressed when no control fits", async () => {
+  const act = (): Act => ({ do: "click", el: { tag: "button", name: "Menu", nth: 0 } }), menu = act();
+  model(0, { index: 1 }, {});
+  for (const trip of [1, 2]) {
+    const { ctx, page } = await open(browser, REFERENCE, `${home}/menu`);
+    await perform(page, menu, home);
+    assert.equal(await page.locator("h1").innerText(), "open", `trip ${trip}`);
+    await ctx.close();
+  }
+  const { ctx, page } = await open(browser, REFERENCE, `${home}/menu`);
+  await assert.rejects(perform(page, act(), home), /missing/);
+  assert.equal(await page.locator("h1").innerText(), "menu");
+  await ctx.close();
+});
+
+test("a computer has a mouse instead of a finger", async () => {
+  model(0, { visible: true, x: 700, y: 300 });
+  const { ctx, page } = await open(browser, sizeOf("desk"), `${home}/pedal`);
+  assert.equal(await page.evaluate(() => navigator.maxTouchPoints), 0);
+  await page.evaluate(() => { onmousedown = () => (document.title = "down"); onmouseup = () => (document.title += " up"); });
+  await perform(page, { do: "tap", what: "pedal" }, home);
+  assert.equal(await page.title(), "down up");
+  await ctx.close();
+});
+
+test("large text and dark mode reach the page, even one that forbids its text to grow", async () => {
+  const look = async (name: string) => {
+    const { ctx, page } = await open(browser, sizeOf(name), `${home}/text`);
+    const r = await page.evaluate(() => [document.querySelector("p")!.offsetHeight, matchMedia("(prefers-color-scheme:dark)").matches] as const);
+    await ctx.close();
+    return r;
+  };
+  const [plain, big, dark] = [await look("ref"), await look("bigtext"), await look("dark")];
+  assert.ok(big[0] > plain[0] * 1.2, `${plain[0]} ${big[0]}`);
+  assert.deepEqual([plain[1], dark[1]], [false, true]);
 });

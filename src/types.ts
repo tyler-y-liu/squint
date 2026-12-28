@@ -1,4 +1,10 @@
-export type Size = { name: string; width: number; height: number; dpr: number; mobile: boolean };
+export type Size = { name: string; width: number; height: number; dpr: number; mobile: boolean;
+  /** Text enlarged in the settings of the phone, in percent. */
+  text?: number;
+  dark?: boolean;
+  /** Safari's engine instead of Chrome's. */
+  webkit?: boolean;
+};
 
 /** Finds the same control again on a different screen size, where indexes and positions differ. */
 export type Desc = { tag: string; name: string; nth: number };
@@ -30,7 +36,11 @@ export type Walk = { site: string; url: string; sideways: boolean; stops: Stop[]
 };
 
 export type Hint = { kind: string; el: string; detail: string };
-export type Tile = { file: string; scrollY: number; hints: Hint[] };
+export type Tile = { file: string; scrollY: number; hints: Hint[];
+  /** How far down the page, 0 to 1: the same content sits at another scrollY on another size. */
+  at: number;
+  /** Certain enough to list without asking a model. */
+  facts: Hint[] };
 export type Box = { x: number; y: number; w: number; h: number };
 
 export type Shot = {
@@ -58,6 +68,8 @@ export type Finding = {
   box: Box;
   /** press: a control that did nothing. browser: an error the browser reported. */
   source: "look" | "replay" | "press" | "browser";
+  /** What to look for in the code. */
+  element?: { selector: string; html: string };
   verdict?: "real" | "not-real" | "unchecked";
   reason?: string;
   /** Relative to the run folder, so a run can be moved. */

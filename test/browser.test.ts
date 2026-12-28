@@ -31,6 +31,7 @@ before(async () => {
     "/reads-by-post": `<script>for(const p of ["/graphql?q=1","/graphql-admin"])fetch(p,{method:"POST"})</script>`,
     "/writes": `<script>fetch("/w-fetch",{method:"POST"});navigator.sendBeacon("/w-beacon","x");new WebSocket(location.origin.replace("http","ws")+"/w-socket");new Worker("/w.js?worker");navigator.serviceWorker.register("/w.js?service").catch(()=>{});new SharedWorker("/w.js?shared")</script>`,
     "/panel": `<style>body{margin:0;height:100vh;overflow:hidden}</style><div style="height:100vh;overflow-y:auto">${"<p style='height:40px;margin:0'>row</p>".repeat(60)}</div>`,
+    "/article": `<body style="margin:0">${Array.from({ length: 200 }, (_, i) => `<p style="margin:0;height:40px;${i === 150 ? "white-space:nowrap" : ""}">${i === 150 ? "far too long for a phone ".repeat(4) : `row ${i}`}</p>`).join("")}`,
     "/wide": `<body style="margin:0;height:2500px"><div style="position:absolute;left:0;top:100px;width:640px;height:10px;background:red"></div>`,
     "/slow": `<button onclick="document.body.innerHTML='<img src=/slow.png width=100 height=100>'">show</button>`,
     "/late": `<button onclick="this.remove();setTimeout(()=>{document.body.innerHTML='<button onclick=&quot;document.title=1&quot;>second</button>'},4200)">first</button>`,
@@ -88,6 +89,15 @@ test("a panel that scrolls inside itself is photographed further down, and what 
   assert.deepEqual([all.tiles.length, all.tiles.at(-1)!.scrollY, all.gaps], [5, 60 * 40 - tiny.height, []]);
   const cut = await photograph(page, join(dir, "cut"), 2);
   assert.equal(cut.gaps.length, 1);
+  await ctx.close();
+});
+
+test("of a very long page the place that measures badly is photographed, though it is far below the first screens", async () => {
+  const { ctx, page } = await open(browser, tiny, `${home}/article`);
+  const { tiles, gaps } = await photograph(page, join(dir, "article"));
+  assert.equal(tiles.length, 6);
+  assert.ok(tiles.some((t) => t.scrollY < 6000 && t.scrollY + tiny.height > 6040), tiles.map((t) => t.scrollY).join());
+  assert.match(gaps.join(), /6 of 1\d screenfuls looked at/);
   await ctx.close();
 });
 

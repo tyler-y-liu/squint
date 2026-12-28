@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { ActError, perform } from "../src/browser.ts";
-import { listControls, markControl, measure } from "../src/page-scripts.ts";
+import { audit, floating, identify, listControls, markControl, measure, scrollMain } from "../src/page-scripts.ts";
 
 let browser: Browser, page: Page;
 before(async () => { browser = await chromium.launch(); page = await browser.newPage({ viewport: { width: 320, height: 300 }, isMobile: true, hasTouch: true }); });
@@ -55,4 +55,50 @@ test("a button just below a page that is a little too long is measured, but not 
     return (await page.evaluate(measure, { W: 320, H: 300 })).filter((h) => h.kind === "button-just-below-screen").length;
   };
   assert.deepEqual([await kinds(310), await kinds(1500), await kinds(100)], [1, 0, 0]);
+});
+
+const view = { W: 320, H: 300 };
+
+test("a footer that drops below the screen is nobody's missing button", async () => {
+  await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width"><body style="margin:0"><p style="margin:0;height:310px">text</p><button style="height:40px">Next</button><footer><a href="/terms">Terms</a></footer>`);
+  assert.deepEqual((await page.evaluate(measure, view)).filter((h) => h.kind === "button-just-below-screen").map((h) => h.el), ['button "Next"']);
+});
+
+test("small targets count only where a finger would hit the neighbour, and only on a touch screen", async () => {
+  const b = (left: number, name: string, more = "") => `<button aria-label="${name}" style="position:absolute;top:50px;left:${left}px;width:16px;height:16px;padding:0;border:0;${more}"></button>`;
+  await page.setContent(`${b(20, "a")}${b(38, "b")}${b(200, "alone")}<p style="position:absolute;top:120px">see <a href="/x">this</a> <a href="/y">that</a></p>`);
+  const small = async (touch: boolean) => (await page.evaluate(audit, { ...view, touch })).filter((h) => h.kind === "small-target").map((h) => h.el);
+  assert.deepEqual([await small(true), await small(false)], [['button "a"', 'button "b"'], []]);
+});
+
+test("faint text is measured on a plain ground in any way of writing colours, and nothing is claimed about text on a picture, a gradient or a disabled button", async () => {
+  await page.setContent(`<body style="background:#fff"><p style="color:#ccc">faint</p><p style="color:oklch(0.9 0 0)">modern</p><p style="color:#555">fine</p>
+    <p style="color:#ddd;background:linear-gradient(#000,#111)">gradient</p><button disabled style="color:#ddd;background:#fff">off</button>
+    <div style="position:relative;height:40px"><img src="data:," style="position:absolute;inset:0;width:200px;height:40px;pointer-events:none"><b style="position:relative;color:#eee">on a picture</b></div>`);
+  assert.deepEqual((await page.evaluate(audit, { ...view, touch: true })).filter((h) => h.kind === "low-contrast").map((h) => h.el), ['p "faint"', 'p "modern"']);
+});
+
+test("the reviewer is told whether scrolling uncovers the words, and whether the thing on top belongs to the window", async () => {
+  const say = async (html: string, top: number, y: number) => {
+    await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width"><body style="margin:0">${html}`);
+    await page.evaluate(scrollMain, { y: top, ...view });
+    return (await page.evaluate(floating, { box: { x: 0, y, w: 320, h: 40 }, ...view })).join();
+  };
+  const clock = `<div style="position:fixed;left:0;right:0;Y;height:40px;background:#fc0">clock</div>`, lines = Array.from({ length: 40 }, (_, i) => `<p style="margin:0;height:20px">line ${i}</p>`).join("");
+  const passing = await say(clock.replace("Y", "top:0") + `<div style="height:60px"></div>${lines}`, 200, 0);
+  assert.match(passing, /"clock" stays in place.*Scrolling can uncover all of it/);
+  assert.doesNotMatch(passing, /NOT|as soon as/);
+  // The last line has nowhere to go.
+  assert.match(await say(clock.replace("Y", "bottom:0") + lines, 9999, 260), /can NOT uncover.*"line 39"/);
+  const dialog = (inside: string) => `<div role="dialog" style="position:fixed;inset:20px;background:#fff"><div style="height:260px;overflow-y:auto"><div style="height:60px"></div>${lines}</div>${inside}</div>`;
+  const bar = `<div style="position:fixed;top:100px;left:40px;width:100px;height:40px;background:#fc0">clock</div>`;
+  assert.match(await say(dialog("") + bar, 100, 100), /NOT part of the dialog/);
+  assert.doesNotMatch(await say(dialog(bar), 100, 100), /NOT part/);
+});
+
+test("a reported place is named so that exactly that element is found in the code", async () => {
+  await page.setContent(`<main><ul>${["one", "two", "three"].map((x, i) => `<li class="card" style="position:absolute;top:${i * 60}px;left:0;width:100px;height:50px">${x}</li>`).join("")}</ul></main>`);
+  const e = await page.evaluate(identify, { x: 0, y: 58, w: 104, h: 54 });
+  assert.equal(await page.locator(e!.selector).innerText(), "two");
+  assert.match(e!.html, /^<li class="card"/);
 });

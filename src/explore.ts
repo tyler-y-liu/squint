@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Browser } from "playwright-core";
 import { ActError, controls, difference, open, perform, type Settled } from "./browser.ts";
 import { count, output, quote, t } from "./lang.ts";
-import { ask } from "./model.ts";
+import { ask, budget, gone } from "./model.ts";
 import { plan } from "./sizes.ts";
 import type { Act, Stop, Walk } from "./types.ts";
 
@@ -72,6 +72,7 @@ export async function explore(browser: Browser, site: string, url: string, steps
   let note = "", acted = false;
   try {
     for (let i = 0; i < steps; i++) {
+      if (gone(0.25)) { notes.push(t(`the walk was cut short after ${i} steps to stay below $${budget.usd}`, `为了不超过 $${budget.usd}，走了 ${i} 步就停了`)); break; }
       const image = join(dir, `${site}-walk-${i}.png`);
       const photo = await page.screenshot({ scale: "css" });
       writeFileSync(image, photo);

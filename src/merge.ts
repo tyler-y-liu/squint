@@ -2,7 +2,9 @@ import { t } from "./lang.ts";
 import { ask } from "./model.ts";
 import type { Finding } from "./types.ts";
 
-export type Issue = { title: string; severity: Finding["severity"]; findings: Finding[] };
+export type Issue = { title: string; severity: Finding["severity"]; findings: Finding[];
+  /** Only after a recheck. */
+  since?: "new" | "still" };
 const RANK = { blocks: 0, ugly: 1, minor: 2 };
 
 /** One cause often shows at several sizes and screens. Every finding lands in exactly one issue, whatever the model returns. */
