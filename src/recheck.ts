@@ -51,7 +51,9 @@ function same(a: Finding, b: Finding): boolean {
   if (a.source !== b.source || a.source === "look") return false;
   // The same step of the walk presses the same control, whatever lies on it today.
   if (a.source === "replay") return a.size === b.size && a.stop === b.stop && a.below === b.below && (!a.below || a.title === b.title);
-  // A dead button or a missing file has the same title every time.
+  // The title of a missing file also holds the answer of the server, and a 404 that became a 500 is not mended. Older reports have only the title.
+  if (a.about !== undefined && b.about !== undefined) return a.about === b.about;
+  // A dead button has the same title every time.
   return a.title === b.title;
 }
 
@@ -87,16 +89,16 @@ export async function revisit(old: SiteRun, oldRoot: string, shots: Shot[], stat
 
 /**
  * Sorts the old problems into fixed, still there and unclear. `known`: which of today's reports are old ones, missing when that was not found out.
- * `whole`: the sizes at which the whole walk was repeated. Only where an error was seen before does its absence mean that it is gone. `doubtful`: what today's run noticed but did not count, in words. `uncounted`: today's reports that were struck out or got no second look.
+ * `whole`: the sizes at which the whole walk was repeated. Only where an error was seen before does its absence mean that it is gone. `doubtful`: what today's run noticed but did not count, in words or as reports. `uncounted`: today's reports that were struck out or got no second look.
  */
-export function sortOld(old: SiteRun, file: string, states: Map<Finding, State>, issues: Issue[], whole: Set<string>, doubtful: string[], uncounted: Finding[], known?: Pair[]): Since {
+export function sortOld(old: SiteRun, file: string, states: Map<Finding, State>, issues: Issue[], whole: Set<string>, doubtful: (string | Finding)[], uncounted: Finding[], known?: Pair[]): Since {
   const noticed = old.issues.flatMap((i) => i.findings).filter((f) => f.source === "press" || f.source === "browser");
   for (const f of noticed) {
     const what = f.title.match(/[“「](.+?)[”」]/)?.[0] ?? f.title;
     // The grouping may have failed that time, so more than one old problem can have this title.
     if (issues.some((i) => i.findings.some((x) => same(x, f)))) { states.set(f, { state: "still", why: t("It came up again.", "这次又出现了。") }); continue; }
-    const looked = noticed.some((o) => o.title === f.title && whole.has(o.size));
-    states.set(f, doubtful.some((d) => d.includes(what)) ? { state: "unclear", why: t("It was noticed again but not counted, see under “Not covered”.", "这次又见到，但没算进去，见「没覆盖到的地方」。") }
+    const looked = noticed.some((o) => same(o, f) && whole.has(o.size));
+    states.set(f, doubtful.some((d) => (typeof d === "string" ? d.includes(what) : same(d, f))) ? { state: "unclear", why: t("It was noticed again but not counted, see under “Not covered”.", "这次又见到，但没算进去，见「没覆盖到的地方」。") }
       : looked ? { state: "fixed", why: t("It did not come up again.", "这次没再出现。") }
       : { state: "unclear", why: t("The walk was not repeated to the end at any size it was seen at.", "见过它的那些尺寸，这次都没走完。") });
   }
@@ -127,7 +129,7 @@ export function sortOld(old: SiteRun, file: string, states: Map<Finding, State>,
 const alone = (list: Finding[]): Issue[] => list.map((f) => ({ title: f.title, severity: f.severity, findings: [f] }));
 
 /** The same when all is done, with today's problems marked as old or new. */
-export async function settleAccounts(old: SiteRun, file: string, states: Map<Finding, State>, issues: Issue[], whole: Set<string>, doubtful: string[], uncounted: Finding[], failed: (why: string) => void): Promise<Since> {
+export async function settleAccounts(old: SiteRun, file: string, states: Map<Finding, State>, issues: Issue[], whole: Set<string>, doubtful: (string | Finding)[], uncounted: Finding[], failed: (why: string) => void): Promise<Since> {
   let known: Pair[] | undefined;
   try { known = await pairs([...issues, ...alone(uncounted)], old.issues); } catch (e) { failed(t(`could not tell which problems are new: ${e}`, `没分清哪些是新问题：${e}`)); }
   if (known) for (const i of issues) i.since = known.some(([t]) => t === i) ? "still" : "new";

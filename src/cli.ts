@@ -177,7 +177,7 @@ async function run(site: string, url: string, out: string, again?: Walk, before?
   let complete = true;
   // For a recheck: what has become of the old problems as far as is known, the sizes walked to the end, and what was noticed but not counted.
   const states = new Map<Finding, State>();
-  let whole = new Set<string>(), unsure: string[] = [], everywhere: Finding[] = [];
+  let whole = new Set<string>(), unsure: (string | Finding)[] = [], everywhere: Finding[] = [];
   /** Reported today and not counted, which is no sign that it is gone. What the owner allows is settled. */
   const uncounted = () => [...r.unchecked, ...r.rejected.filter((f) => !f.meant), ...everywhere];
   /** The comparison is what a recheck is for, so it is kept when the run does not get to its end. */
@@ -229,7 +229,7 @@ async function run(site: string, url: string, out: string, again?: Walk, before?
     const replays = await pool([ref, ...targets], 3, async (size) => ({ size, ...(await replay(browserFor(size), walk, size, dir, size === ref)) }),
       (s, e) => { complete = false; gap(t(`size ${s.name} could not be walked: ${e}`, `${s.name} 尺寸没走成：${e}`)); });
     for (const p of replays) if (p.stoppedAt) gap(t(`size ${p.size.name} lost the way (${p.stoppedAt}); ${p.missed ? `screens not photographed: ${p.missed}` : "found it again later"}`, `${p.size.name} 尺寸走到一半断了（${p.stoppedAt}），${p.missed ? `有 ${p.missed} 个画面没拍` : "后来接上了"}`));
-    const { sure: faults, unsure: once } = sortFaults(site, replays.map((p) => ({ size: p.size.name, faults: p.faults })), (n) => walk.stops[n]?.screen ?? "");
+    const { sure: faults, unsure: once, hunches } = sortFaults(site, replays.map((p) => ({ size: p.size.name, faults: p.faults })), (n) => walk.stops[n]?.screen ?? "");
     // Nobody judges these, so the owner's list is applied here, by the address or the message.
     const meant = (g: Finding[]) => accepted.some((a) => g.some((f) => f.about && a.includes(f.about)));
     const sure = faults.filter((g) => !meant(g)), intended = faults.filter(meant).flat();
@@ -237,7 +237,7 @@ async function run(site: string, url: string, out: string, again?: Walk, before?
     r.issues = sure.map((g) => ({ title: g[0]!.title, severity: g[0]!.severity, findings: g }));
     once.forEach(gap);
     whole = new Set(replays.filter((p) => !p.missed && !p.stoppedAt).map((p) => p.size.name));
-    unsure = [...once, ...replays.flatMap((p) => p.ours)];
+    unsure = [...hunches, ...replays.flatMap((p) => p.ours)];
     for (const p of replays) for (const o of p.ours) gap(t(`did nothing when pressed, but squint had refused to let the site save or connect, which may be why: ${o}`, `按了没反应，但 squint 之前拦过这个站的保存或连接，可能是这个原因：${o}`));
     const inside = [...new Set(replays.flatMap((p) => p.embeds))];
     if (inside.length) gap(t(`squint stays on one host, so embedded pages from elsewhere were not loaded or looked at: ${inside.join(", ")}`, `squint 不离开这个站，所以没加载、也没看嵌在里面的外站页面：${inside.join("、")}`));

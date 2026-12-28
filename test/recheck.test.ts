@@ -147,6 +147,25 @@ test("an error seen only on large screens is not called fixed by a recheck that 
   assert.deepEqual([small, same, mended], [["unclear"], ["still"], ["fixed"]]);
 });
 
+test("a file that is still broken but answers with another error is the same problem, not one fixed and one new", async (t) => {
+  t.after(() => site.close());
+  let status = 404, seen = 0;
+  const site = createServer((q, res) => { if (q.url === "/") return void res.setHeader("content-type", "text/html").end(`<h1>hi</h1><img src="/a.png">`); if (q.url === "/a.png") seen++; res.writeHead(status).end(); });
+  await new Promise<void>((r) => site.listen(0, "127.0.0.1", r));
+  const old = await run("status", "", `http://127.0.0.1:${(site.address() as AddressInfo).port}/`, "--sizes", "tiny"), out = join(dir, "status-again");
+  status = 500;
+  const quiet = { REPLY: JSON.stringify({ look: { findings: [] } }) }, r = await squint(["recheck", join(old.dir, "m.json"), "--out", out], "", "", quiet);
+  const { since, issues } = JSON.parse(readFileSync(join(out, "m.json"), "utf8")) as SiteRun, file = (l: { title: string }[]) => l.filter((p) => p.title.includes("/a.png")).length;
+  assert.deepEqual([file(since!.fixed), file(since!.still), issues.map((i) => i.since)], [0, 2, ["still", "still"]], r.out);
+  // Seen in only one visit today, so not counted, but it is no sign of a repair either.
+  const once = join(dir, "status-once");
+  seen = 0;
+  site.removeAllListeners("request").on("request", (q, res) => { if (q.url === "/") return void res.setHeader("content-type", "text/html").end(`<h1>hi</h1><img src="/a.png">`); res.writeHead(q.url === "/a.png" && !seen++ ? 500 : 200).end(); });
+  const s = await squint(["recheck", join(old.dir, "m.json"), "--out", once], "", "", quiet);
+  const single = (JSON.parse(readFileSync(join(once, "m.json"), "utf8")) as SiteRun).since!;
+  assert.deepEqual([s.code, file(single.fixed), file(single.unclear)], [1, 0, 2], s.out);
+});
+
 test("an error the browser reports can be accepted by its address, and only that one", async () => {
   const page = (q: { url?: string }, res: ServerResponse) => { if (q.url === "/broken") { res.end(`<h1>hi</h1><img src="/old.png"><img src="/new.png">`); } else if (q.url!.endsWith(".png")) res.writeHead(404).end(); };
   const site = createServer(page), file = join(dir, "accept.txt");
