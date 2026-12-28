@@ -79,6 +79,14 @@ class Refused extends Error {
   }
 }
 
+/** A service may repeat the key or the address in its answer, and an answer that makes no sense is quoted in the report. */
+function withoutSecrets(text: string): string {
+  const { pathname, search } = new URL(API!);
+  // Short parts such as v1 are no secret, and leaving them out would garble the answer.
+  const secrets = [env.SQUINT_API_KEY?.trim() ?? "", search, ...pathname.split("/")].filter((s) => s.length >= 8);
+  return secrets.sort((a, b) => b.length - a.length).reduce((s, secret) => s.replaceAll(secret, "…"), text);
+}
+
 /** fetch itself only says "fetch failed". Of the address only the host is shown, because some services take the key as part of it. */
 function unreachable(e: unknown): Error {
   const { name, cause } = e as Error & { cause?: { code?: string; message?: string } };
@@ -100,7 +108,7 @@ async function viaApi<T>({ system, parts, schema, small }: Ask, plain: boolean):
       ...(plain ? {} : { response_format: { type: "json_schema", json_schema: { name: "reply", schema } } }),
     }),
   }).catch((e) => { throw unreachable(e); });
-  const body = await res.text().catch((e) => { throw unreachable(e); });
+  const body = withoutSecrets(await res.text().catch((e) => { throw unreachable(e); }));
   if (!res.ok) throw new Refused(res.status, res.headers.get("retry-after"), body);
   const r = JSON.parse(body);
   usage.calls++;

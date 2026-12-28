@@ -213,3 +213,16 @@ test("a model service that cannot be reached is named with the reason, and neith
     assert.doesNotMatch(wrong[i]!.out, /secret/);
   }
 });
+
+test("a model service that repeats the key in its answer does not get it into the output or the report", async () => {
+  const replies = [(url: string) => [404, `Cannot POST ${url}`], (_: string, key: string) => [401, `${"x".repeat(280)} bad ${key}`], (_: string, key: string) => [200, key], (_: string, key: string) => [200, JSON.stringify({ choices: [{ message: { content: `no: ${key}` } }] })]] as ((url: string, key: string) => [number, string])[];
+  await Promise.all(replies.map(async (reply, i) => {
+    const api = createServer((q, res) => { q.resume(); const [code, text] = reply(q.url!, q.headers.authorization!.slice(7)); res.writeHead(code).end(text); });
+    await new Promise<void>((r) => api.listen(0, "127.0.0.1", r));
+    const out = join(dir, `echo-${i}`);
+    const r = await squint(["run", `m=${home}`, "--walk", walk, "--sizes", "tiny", "--out", out], "", "", { SQUINT_API_URL: `http://127.0.0.1:${(api.address() as AddressInfo).port}/tok-SECRET/v1`, SQUINT_API_KEY: "SECRET-sk-SECRET", SQUINT_MODEL: "eyes" });
+    api.close();
+    assert.match(r.out, /could not be looked at/);
+    assert.doesNotMatch(r.out + readFileSync(join(out, "report.md"), "utf8"), /SECRET/, `reply ${i}`);
+  }));
+});
