@@ -102,4 +102,23 @@ test("a mistake in the command line does not print the password either", async (
   const wrong = [["run", secret], ["run", `a=${plain}`, `b=${secret}`], ["run", `shop=tester:s3cr@example.com`], ["run", `m=${broken}`], ["run", broken], ["recheck", file, broken], ["recheck", file, `m=${broken}`], ["login", broken, "--auth", join(dir, "a.json")], ["run", `m=${secret}`, "--auth", "missing.json"]];
   await Promise.all(wrong.map(async (args) => { const r = await squint(args); assert.equal(r.code, 2, r.out); clean(r.out, args.join(" ")); }));
   assert.match((await squint(["run", `m=${broken}`])).out, /%2F/);
+  // A password that begins with digits passes for a port.
+  await Promise.all(["/", "?", "#"].map(async (c) => {
+    const url = `http://tester:12${c}s3cr@127.0.0.1:${site.port}/`, old = join(first, `port-${c.charCodeAt(0)}.json`);
+    writeFileSync(old, JSON.stringify({ ...read(first), site: "m", url }));
+    for (const args of [["run", `m=${url}`, "--out", join(dir, "port")], ["recheck", file, `m=${url}`], ["recheck", old], ["login", url, "--auth", join(dir, "a.json")]]) {
+      const r = await squint(args);
+      assert.equal(r.code, 2, r.out);
+      assert.match(r.out, /%2F.*%40/);
+      clean(r.out, args.join(" "));
+    }
+  }));
+});
+
+test("an @ in the path of an ordinary address is no password", async () => {
+  await Promise.all([`http://localhost:${site.port}/@bob`, `http://127.0.0.1:${site.port}/react@18`, `http://127.0.0.1:${site.port}/?q=a@b`, "http://web:3000/%40bob"].map(async (url) => {
+    // Stopped by what comes after the address has been read.
+    const r = await squint(["run", `m=${url}`, "--auth", "missing.json"]);
+    assert.match(r.out, /missing\.json does not exist/);
+  }));
 });

@@ -99,7 +99,9 @@ type Before = { run: SiteRun; file: string; root: string; login?: Login };
 const extra = positionals.slice(command === "recheck" ? 3 : 2).join(" ");
 if ((command === "run" || command === "recheck") && extra) stop(`squint ${command} takes one site at a time; left over: ${masked(extra)}. To have several sites in one report, run them one after another with the same --out.`);
 
-const readable = (url: string): string => URL.canParse(url) ? url : stop("the address is not valid. In a user name or password, write / as %2F, ? as %3F, # as %23 and % as %25");
+/** user:12/3@host is a valid address of a host called "user", and the password would be taken for its path. Real hosts mostly have a dot. */
+const HIDDEN = /^https?:\/\/(?!localhost[:/])[^/?#@.[]+:\d*[/?#].*@/i;
+const readable = (url: string): string => URL.canParse(url) && !HIDDEN.test(url) ? url : stop("the address is not valid, or part of a password would be taken for a path. In a user name or password, write / as %2F, ? as %3F, # as %23 and % as %25. If the @ belongs to the path, write it as %40");
 const named = (site: string): string => /^[\w-]+=https?:\/\//.test(site) ? (readable(site.slice(site.indexOf("=") + 1)), site)
   : stop(/^https?:\/\//.test(site) ? `the site needs a name, which the results are called after: mysite=${masked(site)}`
     : `"${masked(site)}" is not <name>=<url>, such as mysite=https://example.com. The name has only letters, digits, - and _`);
@@ -113,7 +115,7 @@ if (command === "recheck" && arg) {
   const out = resolve(process.argv.some((a) => /^--out(=|$)/.test(a)) ? values.out : "runs/recheck");
   if (out === before.root) stop("the results would overwrite the earlier ones; choose another --out");
   access.login = positionals[2] ? split[2]!.login : before.login;
-  await start(positionals[2] ?? `${before.run.site}=${before.run.url}`, out, before);
+  await start(positionals[2] ?? named(`${before.run.site}=${before.run.url}`), out, before);
 } else if (command === "run" && arg) {
   if (!(Number.isInteger(steps) && steps > 0)) stop("--steps takes a whole number above 0");
   access.login = split[1]!.login;

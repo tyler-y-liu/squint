@@ -103,7 +103,7 @@ If the server itself asks for a password, in the small window of the browser, pu
 npx github:tyler-y-liu/squint run app=https://user:password@staging.example.com
 ```
 
-In a user name or password write `/` as `%2F`, `?` as `%3F`, `#` as `%23`, `@` as `%40` and `%` as `%25`. The password is sent to that one address only (the same scheme, host and port), and it is left out of the results, the output and what the model gets. `recheck` therefore needs it again: `squint recheck runs/latest/app.json app=https://user:password@staging.example.com`. Reports made by an earlier version may still hold it.
+In a user name or password write `/` as `%2F`, `?` as `%3F`, `#` as `%23`, `@` as `%40` and `%` as `%25`. On a host whose name has no dot, such as `http://web:3000`, an `@` further on in the address has to be written as `%40` too, or it is taken for the end of a password. The password is sent to that one address only (the same scheme, host and port), and it is left out of the results, the output and what the model gets. `recheck` therefore needs it again: `squint recheck runs/latest/app.json app=https://user:password@staging.example.com`. Reports made by an earlier version may still hold it.
 
 The rest of the address, everything after a `?` included, is in the report as you gave it. Do not use an address with a key or a token in it; sign in as described above instead.
 
