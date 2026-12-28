@@ -14,7 +14,7 @@ import { assemble, merge, type Issue } from "./merge.ts";
 import { budget, gone, misconfigured, OverBudget, spent, usage } from "./model.ts";
 import { lookalikes, tally, type Measured } from "./measured.ts";
 import { pool } from "./pool.ts";
-import { revisit, settleAccounts, type Since } from "./recheck.ts";
+import { revisit, settleAccounts, sortOld, type Since, type State } from "./recheck.ts";
 import { markdown, render } from "./report.ts";
 import { replay } from "./replay.ts";
 import { EXTRA_NAMES, NAMES, plan, sizeOf } from "./sizes.ts";
@@ -157,18 +157,36 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
   rmSync(file, { force: true });
   save();
   let complete = true;
+  // For a recheck: what has become of the old problems as far as is known, the sizes walked to the end, and what was noticed but not counted.
+  const states = new Map<Finding, State>();
+  let whole = new Set<string>(), unsure: string[] = [];
+  const doubtful = () => [...unsure, ...r.unchecked.map((f) => f.title)];
+  /** The comparison is what a recheck is for, so it is kept when the run does not get to its end. */
+  const settleEarly = () => {
+    if (!before || r.since) return;
+    r.since = sortOld(before.run, before.file, states, r.issues, whole, doubtful());
+    gap(t("the run stopped before it was done with the earlier problems: what is called fixed rests on what had been compared by then, and which problems are new was not found out", "旧问题还没对完就停了：说修好的，只凭停下之前比过的；哪些是新问题也没分清"));
+  };
+  const sayOld = () => {
+    if (!r.since) return;
+    say(`of ${before!.run.issues.length} earlier problems: ${r.since.fixed.length} fixed, ${r.since.still.length} still there, ${r.since.unclear.length} unclear; ${r.issues.filter((i) => i.since === "new").length} new`);
+    for (const k of ["fixed", "still", "unclear"] as const) for (const p of r.since[k]) console.log(`  ${k}: ${p.title}${p.why ? ` - ${p.why}` : ""}`);
+  };
   const browser = await launch(true, false);
   // Ten minutes of looking must not be lost to Ctrl-C or to a job that runs out of time. The browser goes down with the process.
   const interrupted = (signal: NodeJS.Signals) => {
     // The signal may also come when all is done and only the browser is still closing.
     if (r.failed === halfway) r.failed = t("interrupted", "中途被停掉");
+    settleEarly();
     save();
     say(`interrupted; ${r.issues.length} problems and ${r.unchecked.length} reports without a second look were known by then`);
+    sayOld();
     report(out);
     process.exit(128 + osConstants.signals[signal]);
   };
   const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-  for (const s of SIGNALS) process.once(s, interrupted);
+  // Not once: npx passes the signal on, and a second one would cut the report short.
+  for (const s of SIGNALS) process.on(s, interrupted);
   let safari: Browser | undefined;
   const browserFor = (s: Size) => (s.webkit ? safari! : browser);
   try {
@@ -194,13 +212,15 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
     const replays = await pool([ref, ...targets], 3, async (size) => ({ size, ...(await replay(browserFor(size), walk, size, dir, size === ref)) }),
       (s, e) => { complete = false; gap(t(`size ${s.name} could not be walked: ${e}`, `${s.name} 尺寸没走成：${e}`)); });
     for (const p of replays) if (p.stoppedAt) gap(t(`size ${p.size.name} lost the way (${p.stoppedAt}); ${p.missed ? `screens not photographed: ${p.missed}` : "found it again later"}`, `${p.size.name} 尺寸走到一半断了（${p.stoppedAt}），${p.missed ? `有 ${p.missed} 个画面没拍` : "后来接上了"}`));
-    const { sure: faults, unsure } = sortFaults(site, replays.map((p) => ({ size: p.size.name, faults: p.faults })), (n) => walk.stops[n]?.screen ?? "");
+    const { sure: faults, unsure: once } = sortFaults(site, replays.map((p) => ({ size: p.size.name, faults: p.faults })), (n) => walk.stops[n]?.screen ?? "");
     // Nobody judges these, so the owner's list is applied here, by the address or the message.
     const meant = (g: Finding[]) => accepted.some((a) => g.some((f) => f.about && a.includes(f.about)));
     const sure = faults.filter((g) => !meant(g)), intended = faults.filter(meant).flat();
     // From here on the result holds what is known so far, in case the run is stopped.
     r.issues = sure.map((g) => ({ title: g[0]!.title, severity: g[0]!.severity, findings: g }));
-    unsure.forEach(gap);
+    once.forEach(gap);
+    whole = new Set(replays.filter((p) => !p.missed && !p.stoppedAt).map((p) => p.size.name));
+    unsure = [...once, ...replays.flatMap((p) => p.ours)];
     for (const p of replays) for (const o of p.ours) gap(t(`did nothing when pressed, but squint had refused to let the site save or connect, which may be why: ${o}`, `按了没反应，但 squint 之前拦过这个站的保存或连接，可能是这个原因：${o}`));
     const inside = [...new Set(replays.flatMap((p) => p.embeds))];
     if (inside.length) gap(t(`squint stays on one host, so embedded pages from elsewhere were not loaded or looked at: ${inside.join(", ")}`, `squint 不离开这个站，所以没加载、也没看嵌在里面的外站页面：${inside.join("、")}`));
@@ -212,6 +232,10 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
     for (const s of shots) for (const g of s.gaps) gap(`${s.size}${t(" ", "")}${quote(s.screen)}${t(": ", "")}${g}`);
     // The reference is inspected as well: most people hold a phone like it. It has nothing to be compared with.
     const refOf = (s: { size: string; stop: number }) => (s.size === ref.name ? undefined : refs.find((r) => r.stop === s.stop));
+    // If a control cannot be pressed on the reference device either, the replay broke, not the layout.
+    const refBlocked = new Set(replays.find((p) => p.size === ref)?.blocked.map((b) => b.stop));
+    const noticed = [...(values["only-old"] ? [] : shots.flatMap((s) => droppedBelow(s, refOf(s)))), ...replays.filter((p) => p.size !== ref).flatMap((p) => p.blocked).filter((b) => !refBlocked.has(b.stop)), ...replays.flatMap((p) => p.silent)];
+    r.unchecked = [...noticed];
     const blank = await browser.newPage(), skip = new Set<(typeof shots)[number]>();
     const differ = async (a: string, b: string) => difference(blank, readFileSync(a), readFileSync(b));
     if (values["only-old"]) shots.forEach((s) => skip.add(s));
@@ -234,11 +258,7 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
     say(`photographed ${shots.length} screens at ${targets.length + 1} sizes; looking at them takes ${chosen.length} model calls, and some more to check what is found`);
 
     const undone = (why: string) => { complete = false; gap(why); };
-    const states = before && await revisit(before.run, before.root, shots, undone);
-    // If a control cannot be pressed on the reference device either, the replay broke, not the layout.
-    const refBlocked = new Set(replays.find((p) => p.size === ref)?.blocked.map((b) => b.stop));
-    const noticed = [...(values["only-old"] ? [] : shots.flatMap((s) => droppedBelow(s, refOf(s)))), ...replays.filter((p) => p.size !== ref).flatMap((p) => p.blocked).filter((b) => !refBlocked.has(b.stop)), ...replays.flatMap((p) => p.silent)];
-    r.unchecked = [...noticed];
+    if (before) await revisit(before.run, before.root, shots, states, undone);
     const seen = await pool(chosen, 4, async (s) => {
       if (gone(0.65)) throw new OverBudget();
       const own = await look(s, refOf(s), s.size === ref.name);
@@ -270,13 +290,11 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
     const real = sort();
     if (r.unchecked.length) complete = false;
     r.issues = await merge(real).catch((e) => { gap(t(`could not be grouped, so one problem may be listed several times: ${e}`, `没能归类，同一个毛病可能重复列出：${e}`)); return r.issues; });
-    if (before) {
-      const whole = new Set(replays.filter((p) => !p.missed && !p.stoppedAt).map((p) => p.size.name)), doubtful = [...unsure, ...replays.flatMap((p) => p.ours), ...r.unchecked.map((f) => f.title)];
-      r.since = await settleAccounts(before.run, before.file, states!, r.issues, whole, doubtful, undone);
-    }
+    if (before) r.since = await settleAccounts(before.run, before.file, states, r.issues, whole, doubtful(), undone);
     r.failed = null;
   } catch (e) {
     r.failed = e instanceof Error ? e.message : String(e);
+    settleEarly();
   } finally {
     save();
     await browser.close();
@@ -286,10 +304,7 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
   if (r.failed) say(`FAILED: ${r.failed}`);
   say(`${r.failed ? "stopped" : "done"}: ${r.issues.length} issues, ${r.rejected.length} rejected, ${r.unchecked.length} unchecked, looked at ${r.inspected}/${r.photographed} screens, ${r.gaps.length} gaps, ${spent()}`);
   for (const i of r.issues) console.log(`  - [${i.severity}]${i.since ? ` [${i.since}]` : ""} ${i.title} (${[...new Set(i.findings.map((f) => f.size))].join(", ")})`);
-  if (r.since) {
-    say(`of ${before!.run.issues.length} earlier problems: ${r.since.fixed.length} fixed, ${r.since.still.length} still there, ${r.since.unclear.length} unclear; ${r.issues.filter((i) => i.since === "new").length} new`);
-    for (const k of ["fixed", "still", "unclear"] as const) for (const p of r.since[k]) console.log(`  ${k}: ${p.title}${p.why ? ` - ${p.why}` : ""}`);
-  }
+  sayOld();
   if (r.failed || !complete || (r.inspected === 0 && !values["only-old"]) || r.inspected !== r.photographed) return 1;
   const bad = [...r.issues, ...(r.since?.still ?? [])];
   return worst && bad.some((i) => RANK.indexOf(i.severity) <= RANK.indexOf(worst)) ? 3 : 0;

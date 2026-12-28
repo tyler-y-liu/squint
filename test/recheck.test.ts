@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -6,7 +7,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { webkit } from "playwright-core";
 import type { SiteRun } from "../src/cli.ts";
-import { dir, home, run, server, squint, walk } from "./program.ts";
+import { dir, home, run, server, squint, stub, walk } from "./program.ts";
 
 after(() => server.close());
 
@@ -24,6 +25,33 @@ test("a recheck says what is fixed, what is still there and what is new, at the 
   assert.deepEqual([only.code, only.json.issues.length, only.json.since!.fixed.length], [0, 0, 3], only.out);
   assert.match(plain.md, /## Fixed/);
   assert.equal((await squint(["recheck", file, "--out", old.dir])).code, 2);
+});
+
+test("a recheck stopped with Ctrl-C keeps what it had compared, and calls nothing fixed that it had not", async (t) => {
+  t.after(() => site.close());
+  const site = createServer((_, res) => res.setHeader("content-type", "text/html").end("<h1>hi</h1><button>dead</button>"));
+  await new Promise<void>((r) => site.listen(0, "127.0.0.1", r));
+  const press = join(dir, "press.json");
+  writeFileSync(press, JSON.stringify({ ...JSON.parse(readFileSync(walk, "utf8")), stops: [{ screen: "home", capture: true, next: { do: "click", el: { tag: "button", name: "dead", nth: 0 } } }, { screen: "home", capture: false, next: null }] }));
+  const old = await run("before-stop", "", `http://127.0.0.1:${(site.address() as AddressInfo).port}/`, "--sizes", "tiny", "--walk", press), file = join(old.dir, "m.json");
+  const dead = (list: { title: string }[]) => list.filter((p) => p.title.includes("dead")).length;
+  assert.deepEqual([old.json.issues.length, dead(old.json.issues)], [3, 1], old.out);
+  const stopped = async (hang: string, when: RegExp) => {
+    const out = join(dir, `stop-${hang}`);
+    const p = spawn(process.execPath, ["src/cli.ts", "recheck", file, "--out", out], { env: { ...process.env, SQUINT_CLAUDE: stub, HANG: hang } });
+    let said = "";
+    p.stdout.on("data", (d) => { said += d; if (when.test(d)) { p.kill("SIGINT"); p.kill("SIGINT"); } });
+    assert.equal(await new Promise((r) => p.on("close", r)), 130, said);
+    return { ...JSON.parse(readFileSync(join(out, "m.json"), "utf8")) as SiteRun, md: readFileSync(join(out, "report.md"), "utf8"), said };
+  };
+  const [late, early] = await Promise.all([stopped("confirm", /candidates/), stopped("compare", /photographed/)]);
+  // The two seen on photos had been compared. The button did nothing again, but nobody had judged that yet.
+  assert.deepEqual([late.since!.fixed.length, dead(late.since!.fixed), late.since!.unclear.length, dead(late.since!.unclear)], [2, 0, 1, 1], late.said);
+  assert.match(late.md, /## Fixed/);
+  assert.match(late.md, /stopped before.*which problems are new/);
+  assert.match(late.said, /of 3 earlier problems: 2 fixed/);
+  assert.deepEqual([early.since!.fixed.length, early.since!.unclear.length], [0, 3], early.said);
+  assert.match(early.md, /stopped before this was compared/);
 });
 
 test("an old problem on a screen that was not reached is unclear, never fixed", async () => {

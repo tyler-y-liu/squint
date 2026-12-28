@@ -63,22 +63,22 @@ async function pairs(now: Issue[], before: Issue[]): Promise<Map<Issue, Issue>> 
 }
 
 /** Compares the photos of the old problems with today's. Done before anything else is looked at: it is what a recheck is for, and the money may run out. */
-export async function revisit(old: SiteRun, oldRoot: string, shots: Shot[], failed: (why: string) => void): Promise<Map<Finding, State>> {
-  const states = new Map<Finding, State>();
+export async function revisit(old: SiteRun, oldRoot: string, shots: Shot[], states: Map<Finding, State>, failed: (why: string) => void): Promise<void> {
   const seen = old.issues.flatMap((i) => i.findings).filter((f) => f.source === "look" || f.source === "replay");
   const groups = [...Map.groupBy(seen, (f) => shots.find((s) => s.size === f.size && s.stop === f.stop))];
-  for (const m of await pool(groups.filter(([s]) => s), 3, ([shot, g]) => compare(g, shot!, oldRoot), ([s, g], e) => {
+  for (const [s, g] of groups) if (!s) for (const f of g) states.set(f, { state: "unclear", why: t("This screen was not reached today.", "这次没走到这个画面。") });
+  // Written down one by one: the run may be stopped before all are compared.
+  await pool(groups.filter(([s]) => s), 3, async ([shot, g]) => { for (const [f, s] of await compare(g, shot!, oldRoot)) states.set(f, s); }, ([s, g], e) => {
     failed(t(`${g.length} old reports on “${s!.screen}” could not be compared: ${e}`, `「${s!.screen}」有 ${g.length} 条旧问题没比成：${e}`));
     for (const f of g) states.set(f, { state: "unclear", why: t("It could not be compared, see under “Not covered”.", "没比成，原因见「没覆盖到的地方」。") });
-  })) for (const [f, s] of m) states.set(f, s);
-  return states;
+  });
 }
 
 /**
- * Sorts the old problems into fixed, still there and unclear, and marks today's as old or new.
+ * Sorts the old problems into fixed, still there and unclear. `known`: today's problems that are old ones.
  * `whole`: the sizes at which the whole walk was repeated. Only where an error was seen before does its absence mean that it is gone. `doubtful`: what today's run noticed but did not count.
  */
-export async function settleAccounts(old: SiteRun, file: string, states: Map<Finding, State>, issues: Issue[], whole: Set<string>, doubtful: string[], failed: (why: string) => void): Promise<Since> {
+export function sortOld(old: SiteRun, file: string, states: Map<Finding, State>, issues: Issue[], whole: Set<string>, doubtful: string[], known = new Map<Issue, Issue>()): Since {
   const noticed = old.issues.flatMap((i) => i.findings).filter((f) => f.source === "press" || f.source === "browser");
   for (const f of noticed) {
     const what = f.title.match(/[“「](.+?)[”」]/)?.[0] ?? f.title;
@@ -89,12 +89,9 @@ export async function settleAccounts(old: SiteRun, file: string, states: Map<Fin
       : looked ? { state: "fixed", why: t("It did not come up again.", "这次没再出现。") }
       : { state: "unclear", why: t("The walk was not repeated to the end at any size it was seen at.", "见过它的那些尺寸，这次都没走完。") });
   }
-  let known = new Map<Issue, Issue>(), paired = true;
-  try { known = await pairs(issues, old.issues); } catch (e) { paired = false; failed(t(`could not tell which problems are new: ${e}`, `没分清哪些是新问题：${e}`)); }
-  if (paired) for (const i of issues) i.since = known.has(i) ? "still" : "new";
   const again = new Set(known.values()), out: Since = { file, fixed: [], still: [], unclear: [] };
   for (const i of old.issues) {
-    const own = i.findings.map((f) => states.get(f) ?? { state: "unclear" as const, why: t("This screen was not reached today.", "这次没走到这个画面。") });
+    const own = i.findings.map((f) => states.get(f) ?? { state: "unclear" as const, why: t("The run stopped before this was compared.", "还没比到这一条就停了。") });
     const left = own.find((s) => s.state === "still"), open = own.find((s) => s.state === "unclear");
     const past = (why: string): Past => ({ title: i.title, severity: i.severity, findings: i.findings, why });
     // Found again by someone who had not heard of it: that outweighs a comparison of photos.
@@ -103,4 +100,12 @@ export async function settleAccounts(old: SiteRun, file: string, states: Map<Fin
     else out.fixed.push(past(own[0]?.why ?? ""));
   }
   return out;
+}
+
+/** The same when all is done, with today's problems marked as old or new. */
+export async function settleAccounts(old: SiteRun, file: string, states: Map<Finding, State>, issues: Issue[], whole: Set<string>, doubtful: string[], failed: (why: string) => void): Promise<Since> {
+  let known: Map<Issue, Issue> | undefined;
+  try { known = await pairs(issues, old.issues); } catch (e) { failed(t(`could not tell which problems are new: ${e}`, `没分清哪些是新问题：${e}`)); }
+  if (known) for (const i of issues) i.since = known.has(i) ? "still" : "new";
+  return sortOld(old, file, states, issues, whole, doubtful, known);
 }
