@@ -184,3 +184,13 @@ test("an address without a name is explained in a line, not answered with the wh
   assert.ok(again.out.includes(`mysite=${home}`), again.out);
   assert.match(none.out, /--quick/);
 });
+
+test("a walk that cannot be read is refused before the earlier result is touched", async () => {
+  const old = await run("kept", "", home, "--sizes", "tiny"), file = join(old.dir, "m.json"), before = readFileSync(file, "utf8");
+  for (const [walk, why] of [[join(dir, "no-such-walk.json"), /no-such-walk\.json does not exist/], [file, /m\.json is not a saved walk/]] as const) {
+    const r = await squint(["run", `m=${home}`, "--walk", walk, "--out", old.dir]);
+    assert.equal(r.code, 2, r.out);
+    assert.match(r.out, why);
+    assert.equal(readFileSync(file, "utf8"), before);
+  }
+});

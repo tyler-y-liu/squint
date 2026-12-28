@@ -110,8 +110,7 @@ if (command === "recheck" && arg) {
 } else if (command === "run" && arg) {
   if (!(Number.isInteger(steps) && steps > 0)) stop("--steps takes a whole number above 0");
   await start(named(arg), resolve(values.out));
-}
-else if (command === "login" && arg && /^https?:\/\//.test(arg) && values.auth) await signIn(arg, values.auth);
+} else if (command === "login" && arg && /^https?:\/\//.test(arg) && values.auth) await signIn(arg, values.auth);
 else if (command === "report") report(resolve(arg ?? values.out));
 else { console.error(HELP); process.exit(2); }
 
@@ -131,7 +130,9 @@ async function start(arg: string, out: string, before?: Before): Promise<void> {
   if (values.auth && resolve(values.auth) === join(out, `${arg.slice(0, cut)}.json`)) stop(`the results would overwrite ${values.auth}; choose another --out`);
   access.state = values.auth;
   access.posts = values["allow-post"].map((p) => { const { host, pathname } = new URL(p, url); return host + pathname; });
-  process.exitCode = await run(arg.slice(0, cut), url, out, before);
+  // Read now: the run begins by clearing away the older result.
+  const walk = values.walk === undefined ? undefined : saved(values.walk, arg.slice(0, cut), url);
+  process.exitCode = await run(arg.slice(0, cut), url, out, walk, before);
   report(out);
 }
 
@@ -146,14 +147,22 @@ async function signIn(url: string, file: string): Promise<void> {
 }
 
 function saved(file: string, site: string, url: string): Walk {
-  const old = JSON.parse(readFileSync(file, "utf8")) as Walk, lang = old.lang ?? "zh";
+  if (!existsSync(file)) stop(`${file} does not exist; a run saves its walk as <out>/<name>/walk.json`);
+  const old = ((): Walk => {
+    try {
+      const w = JSON.parse(readFileSync(file, "utf8")) as Walk;
+      if (Array.isArray(w.stops) && Array.isArray(w.notes)) return w;
+    } catch { /* said below */ }
+    return stop(`${file} is not a saved walk; a run saves its walk as <out>/<name>/walk.json`);
+  })();
+  const lang = old.lang ?? "zh";
   output.locale = values.locale ?? old.locale ?? LOCALE.zh;
   const notes = old.notes.length && lang !== output.lang
     ? [t(`this walk was recorded in another language; what it did not reach is in the notes of ${file}`, `这条路线是用另一种语言录的，它没走到的地方写在 ${file} 的 notes 里`)] : old.notes;
   return { ...old, cut: undefined, site, url, locale: output.locale, lang, notes };
 }
 
-async function run(site: string, url: string, out: string, before?: Before): Promise<number> {
+async function run(site: string, url: string, out: string, again?: Walk, before?: Before): Promise<number> {
   const t0 = Date.now(), dir = join(out, site), file = join(out, `${site}.json`);
   const seconds = () => Math.round((Date.now() - t0) / 1000);
   const say = (m: string) => console.log(`[${site} ${seconds()}s] ${m}`);
@@ -200,9 +209,7 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
   try {
     // Not installed? Found out before the walk is paid for.
     if ([...(sizes ?? []), ...also].includes("safari")) safari = await launchWebkit();
-    const walk: Walk = values.walk
-      ? saved(values.walk, site, url)
-      : await explore(browser, site, url, steps, dir);
+    const walk: Walk = again ?? await explore(browser, site, url, steps, dir);
     writeFileSync(join(dir, "walk.json"), JSON.stringify(walk, null, 1));
     walk.notes.forEach(gap);
     if (walk.cut) complete = false;
@@ -211,8 +218,8 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
     say(`walked ${captured.length} screens: ${captured.map((s) => s.screen).join(" / ")}`);
 
     const old = before?.run, hit = new Set(old?.issues.flatMap((i) => i.findings.map((f) => f.size)));
-    const again = sizes ?? (values["only-old"] ? [...hit] : old?.sizes)?.map((s) => s.replace(/-w$/, ""));
-    const { ref, targets, left } = plan(walk.sideways, again, also);
+    const wanted = sizes ?? (values["only-old"] ? [...hit] : old?.sizes)?.map((s) => s.replace(/-w$/, ""));
+    const { ref, targets, left } = plan(walk.sideways, wanted, also);
     r.sizes = targets.map((s) => s.name);
     if (targets.some((s) => s.webkit)) safari ??= await launchWebkit();
     if (left.length && sizes) gap(t(`sizes left out by --sizes: ${left.join(", ")}`, `用 --sizes 跳过的尺寸：${left.join("、")}`));
