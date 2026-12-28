@@ -78,6 +78,8 @@ export type Finding = {
   element?: { selector: string; html: string };
   verdict?: "real" | "not-real" | "unchecked";
   reason?: string;
+  /** Struck out only because the owner's list allows it, not because it was not seen. */
+  meant?: true;
   /** Relative to the run folder, so a run can be moved. */
   images?: { target: string; crop: string; ref: string | null; after?: string };
 };

@@ -36,25 +36,76 @@ test("a recheck stopped with Ctrl-C keeps what it had compared, and calls nothin
   const old = await run("before-stop", "", `http://127.0.0.1:${(site.address() as AddressInfo).port}/`, "--sizes", "tiny", "--walk", press), file = join(old.dir, "m.json");
   const dead = (list: { title: string }[]) => list.filter((p) => p.title.includes("dead")).length;
   assert.deepEqual([old.json.issues.length, dead(old.json.issues)], [3, 1], old.out);
-  const stopped = async (hang: string, when: RegExp) => {
-    const out = join(dir, `stop-${hang}`);
-    const p = spawn(process.execPath, ["src/cli.ts", "recheck", file, "--out", out], { env: { ...process.env, SQUINT_CLAUDE: stub, HANG: hang } });
+  const stopped = async (hang: string, when: RegExp, name = hang, reply = {}) => {
+    const out = join(dir, `stop-${name}`);
+    const p = spawn(process.execPath, ["src/cli.ts", "recheck", file, "--out", out], { env: { ...process.env, SQUINT_CLAUDE: stub, HANG: hang, REPLY: JSON.stringify(reply) } });
     let said = "";
     p.stdout.on("data", (d) => { said += d; if (when.test(d)) { p.kill("SIGINT"); p.kill("SIGINT"); } });
     assert.equal(await new Promise((r) => p.on("close", r)), 130, said);
     return { ...JSON.parse(readFileSync(join(out, "m.json"), "utf8")) as SiteRun, md: readFileSync(join(out, "report.md"), "utf8"), said };
   };
-  const [late, early] = await Promise.all([stopped("confirm", /candidates/), stopped("compare", /photographed/)]);
-  // The two seen on photos had been compared. The button did nothing again, but nobody had judged that yet.
-  assert.deepEqual([late.since!.fixed.length, dead(late.since!.fixed), late.since!.unclear.length, dead(late.since!.unclear)], [2, 0, 1, 1], late.said);
-  assert.match(late.md, /## Fixed/);
-  assert.match(late.md, /stopped before.*which problems are new/);
-  assert.match(late.said, /of 3 earlier problems: 2 fixed/);
+  const [late, early, quiet] = await Promise.all([stopped("confirm", /candidates/), stopped("compare", /photographed/), stopped("confirm", /candidates/, "quiet", { look: { findings: [] } })]);
+  // The two seen on photos had been compared and looked gone, but were reported again on the same screens. Nobody had judged that yet, nor the button.
+  assert.deepEqual([late.since!.fixed.length, late.since!.unclear.length], [0, 3], late.said);
+  // Only the button was reported again, so the comparison of the other two stands.
+  assert.deepEqual([quiet.since!.fixed.length, dead(quiet.since!.fixed), quiet.since!.unclear.length, dead(quiet.since!.unclear)], [2, 0, 1, 1], quiet.said);
+  assert.match(quiet.md, /## Fixed/);
+  assert.match(quiet.md, /stopped before.*which problems are new/);
+  assert.match(quiet.said, /of 3 earlier problems: 2 fixed/);
   assert.deepEqual([early.since!.fixed.length, early.since!.unclear.length], [0, 3], early.said);
   assert.match(early.md, /stopped before this was compared/);
   assert.doesNotMatch(late.said, /\b0 new/);
   assert.equal((await squint(["recheck", file, `a=${home}`, `b=${home}`])).code, 2);
 });
+
+/** Runs against a page, and rechecks another version of it with other answers from the model. */
+async function twice(name: string, before: string, today: string, first: object, second: object, ...more: string[]) {
+  let page = before;
+  const site = createServer((q, res) => { if (q.url === "/") res.setHeader("content-type", "text/html").end(`<!doctype html><meta name="viewport" content="width=device-width">${page}`); else res.writeHead(404).end(); });
+  await new Promise<void>((r) => site.listen(0, "127.0.0.1", r));
+  const out = join(dir, name), again = `${out}-again`, press = `${out}-walk.json`, url = `http://127.0.0.1:${(site.address() as AddressInfo).port}/`;
+  writeFileSync(press, JSON.stringify({ ...JSON.parse(readFileSync(walk, "utf8")), stops: [{ screen: "home", capture: true, next: { do: "click", el: { tag: "button", name: "Next", nth: 0 } } }, { screen: "after", capture: false, next: null }] }));
+  try {
+    const old = await squint(["run", `m=${url}`, "--walk", press, "--sizes", "tiny", "--out", out], "", "", { REPLY: JSON.stringify(first) });
+    page = today;
+    const r = await squint(["recheck", join(out, "m.json"), "--out", again, ...more], "", "", { REPLY: JSON.stringify(second) });
+    const { since } = JSON.parse(readFileSync(join(again, "m.json"), "utf8")) as SiteRun;
+    return { code: r.code, out: old.out + r.out, since: since!, md: readFileSync(join(again, "report.md"), "utf8"), was: (["fixed", "still", "unclear"] as const).flatMap((k) => since![k].map((p) => `${k}: ${p.title.slice(0, 20)}`)) };
+  } finally { site.close(); }
+}
+const NOTHING = { look: { findings: [] } }, verdict = (v: object) => ({ confirm: { verdicts: [{ n: 0, sameScreen: true, real: false, reason: "looks fine", severity: "ugly", ...v }] } });
+const STRUCK = verdict({}), UNSEEN = verdict({ sameScreen: false }), PAIR = { pairs: { same: [{ today: 0, earlier: 0 }] } };
+
+test("a dead button that is still dead is not called fixed because the second look struck it out, and a mended one is", async () => {
+  const dead = "<h1>hi</h1><button>Next</button>", alive = `<h1>hi</h1><button onclick="document.body.append('x')">Next</button>`;
+  const [struck, mended, meant] = await Promise.all([twice("dead-struck", dead, dead, NOTHING, { ...NOTHING, ...STRUCK }), twice("dead-mended", dead, alive, NOTHING, NOTHING),
+    twice("dead-meant", dead, dead, NOTHING, { ...NOTHING, ...verdict({ onPurpose: true }) }, "--ignore", intended())]);
+  assert.deepEqual([struck.code, struck.was], [1, ["unclear: “Next” does nothing "]], struck.out);
+  assert.match(struck.md, /struck it out.*looks fine/);
+  assert.deepEqual([mended.code, mended.was], [0, ["fixed: “Next” does nothing "]], mended.out);
+  assert.deepEqual([meant.code, meant.was], [0, ["fixed: “Next” does nothing "]], meant.out);
+});
+
+test("a button under a see-through layer is not called fixed because the photos look fine", async () => {
+  const button = `<h1>hi</h1><button onclick="document.body.append('x')">Next</button>`;
+  const veil = (at: string) => `${button}<style>@media(max-width:${at}){i{position:fixed;inset:0;z-index:9}}</style><i></i>`;
+  const [struck, unseen, everywhere, mended] = await Promise.all([twice("veil-struck", veil("350px"), veil("350px"), NOTHING, { ...NOTHING, ...STRUCK }), twice("veil-unseen", veil("350px"), veil("350px"), NOTHING, { ...NOTHING, ...UNSEEN }),
+    twice("veil-everywhere", veil("350px"), veil("9999px"), NOTHING, NOTHING), twice("veil-mended", veil("350px"), button, NOTHING, NOTHING)]);
+  for (const r of [struck, unseen, everywhere]) assert.deepEqual([r.code, r.was], [1, ["unclear: Cannot be pressed: b"]], r.out);
+  assert.deepEqual([mended.code, mended.was], [0, ["fixed: Cannot be pressed: b"]], mended.out);
+});
+
+test("a layout problem that was reported again without being confirmed is unclear; other reports on that screen do not hold it back", async () => {
+  const page = `<h1>hi</h1><button onclick="document.body.append('x')">Next</button>`, was = (r: { was: string[] }) => r.was.map((w) => w.split(":")[0]).sort();
+  const [struck, unseen, other, meant] = await Promise.all([twice("t-struck", page, page, {}, { ...STRUCK, ...PAIR }), twice("t-unseen", page, page, {}, { ...UNSEEN, ...PAIR }),
+    twice("t-other", page, page, {}, STRUCK), twice("t-meant", page, page, {}, { ...verdict({ onPurpose: true }), ...PAIR }, "--ignore", intended())]);
+  assert.deepEqual([struck.code, was(struck)], [1, ["fixed", "unclear"]], struck.out);
+  assert.deepEqual([unseen.code, was(unseen)], [1, ["fixed", "unclear"]], unseen.out);
+  assert.deepEqual([other.code, was(other)], [0, ["fixed", "fixed"]], other.out);
+  assert.deepEqual([meant.code, was(meant)], [0, ["fixed", "fixed"]], meant.out);
+});
+
+function intended(): string { const file = join(dir, "intended.txt"); writeFileSync(file, "It is meant to be like that\n"); return file; }
 
 test("while it is not known which of today's problems are old ones, nothing is called fixed on a screen where one was found", async () => {
   const old = await run("unpaired", "", home, "--sizes", "tiny"), file = join(old.dir, "m.json");

@@ -9,7 +9,7 @@ import { join } from "node:path";
 export const dir = mkdtempSync(join(tmpdir(), "squint-cli-")), stub = join(dir, "claude"), walk = join(dir, "walk.json");
 export const server = createServer((_, res) => res.setHeader("content-type", "text/html").end("<h1>hi</h1>"));
 
-  // Stands in for the model: answers by the shape it is asked for, and fails on the stage named in FAIL.
+  // Stands in for the model: answers by the shape it is asked for, and fails on the stage named in FAIL. REPLY holds other answers, by stage.
   writeFileSync(stub, `#!/usr/bin/env node
 const s = process.argv[process.argv.indexOf("--json-schema") + 1]; let n = "";
 if (process.env.ASKED) require("node:fs").appendFileSync(process.env.ASKED, s + "\\n");
@@ -19,7 +19,7 @@ process.stdin.on("data", (d) => (n += d)).on("end", () => {
   if (process.env.HANG === stage) return void setTimeout(() => {}, 5000);
   const reply = { look: { findings: [{ title: "t", detail: "d", severity: "blocks", tile: 7, box: [0, 0, 50, 50] }] },
     confirm: { verdicts: [{ n: 0, sameScreen: process.env.FAIL !== "screen", real: true, reason: "r", severity: "ugly" }] }, merge: { groups: [] },
-    compare: { verdicts: [{ n: 0, sameScreen: true, gone: true, reason: "g" }] }, pairs: { same: process.env.AGAIN ? [{ today: 0, earlier: 0 }] : [] } }[stage];
+    compare: { verdicts: [{ n: 0, sameScreen: true, gone: true, reason: "g" }] }, pairs: { same: process.env.AGAIN ? [{ today: 0, earlier: 0 }] : [] }, ...JSON.parse(process.env.REPLY || "{}") }[stage];
   console.log(JSON.stringify(process.env.FAIL === stage ? { result: "usage limit reached" } : { structured_output: reply, total_cost_usd: +(process.env.COST || 0) }));
 });`);
   chmodSync(stub, 0o755);

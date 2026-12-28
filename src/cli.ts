@@ -57,7 +57,7 @@ squint recheck <out>/<name>.json [<name>=<url>] [--only-old] [options]   repeat 
   --locale  browser language the site sees; by default that of the saved walk, else en-US, or zh-HK with --lang zh
 squint login <url> --auth <file>   sign in yourself in a window; the session is kept in <file>
 squint report <out>     rebuild report.html from the site results in <out>
-Exit code: 0 looked at everything it photographed, 1 something was not looked at, 2 wrong usage, 3 see --fail-on.`;
+Exit code: 0 looked at everything it photographed, 1 something was not looked at or could not be told, 2 wrong usage, 3 see --fail-on.`;
 
 const stop = (why: string): never => { console.error(why); process.exit(2); };
 const parse = () => parseArgs({ allowPositionals: true, options: {
@@ -177,12 +177,13 @@ async function run(site: string, url: string, out: string, again?: Walk, before?
   let complete = true;
   // For a recheck: what has become of the old problems as far as is known, the sizes walked to the end, and what was noticed but not counted.
   const states = new Map<Finding, State>();
-  let whole = new Set<string>(), unsure: string[] = [];
-  const doubtful = () => [...unsure, ...r.unchecked.map((f) => f.title)];
+  let whole = new Set<string>(), unsure: string[] = [], everywhere: Finding[] = [];
+  /** Reported today and not counted, which is no sign that it is gone. What the owner allows is settled. */
+  const uncounted = () => [...r.unchecked, ...r.rejected.filter((f) => !f.meant), ...everywhere];
   /** The comparison is what a recheck is for, so it is kept when the run does not get to its end. */
   const settleEarly = () => {
     if (!before || r.since) return;
-    r.since = sortOld(before.run, before.file, states, r.issues, whole, doubtful());
+    r.since = sortOld(before.run, before.file, states, r.issues, whole, unsure, uncounted());
     gap(t("the run stopped before it was done with the earlier problems: what is called fixed rests on what had been compared by then, and which problems are new was not found out", "旧问题还没对完就停了：说修好的，只凭停下之前比过的；哪些是新问题也没分清"));
   };
   const sayOld = () => {
@@ -250,6 +251,7 @@ async function run(site: string, url: string, out: string, again?: Walk, before?
     const refOf = (s: { size: string; stop: number }) => (s.size === ref.name ? undefined : refs.find((r) => r.stop === s.stop));
     // If a control cannot be pressed on the reference device either, the replay broke, not the layout.
     const refBlocked = new Set(replays.find((p) => p.size === ref)?.blocked.map((b) => b.stop));
+    everywhere = replays.flatMap((p) => p.blocked).filter((b) => refBlocked.has(b.stop));
     const noticed = [...(values["only-old"] ? [] : shots.flatMap((s) => droppedBelow(s, refOf(s)))), ...replays.filter((p) => p.size !== ref).flatMap((p) => p.blocked).filter((b) => !refBlocked.has(b.stop)), ...replays.flatMap((p) => p.silent)];
     r.unchecked = [...noticed];
     const blank = await browser.newPage(), skip = new Set<(typeof shots)[number]>();
@@ -289,7 +291,7 @@ async function run(site: string, url: string, out: string, again?: Walk, before?
     const byId = new Map<string, Finding>();
     const sort = (): Finding[] => {
       const all = found.map((f) => byId.get(f.id) ?? { ...f, verdict: "unchecked" as const });
-      r.rejected = [...all.filter((f) => f.verdict === "not-real"), ...intended.map((f) => ({ ...f, verdict: "not-real" as const, reason: t("The owner says that this is on purpose.", "站主说这是故意的。") }))];
+      r.rejected = [...all.filter((f) => f.verdict === "not-real"), ...intended.map((f) => ({ ...f, verdict: "not-real" as const, meant: true as const, reason: t("The owner says that this is on purpose.", "站主说这是故意的。") }))];
       r.unchecked = all.filter((f) => f.verdict === "unchecked");
       // A missing picture may have been seen by the reviewer as well as reported by the browser.
       const real = [...all.filter((f) => f.verdict === "real"), ...sure.flat()];
@@ -306,7 +308,7 @@ async function run(site: string, url: string, out: string, again?: Walk, before?
     const real = sort();
     if (r.unchecked.length) complete = false;
     r.issues = await merge(real).catch((e) => { gap(t(`could not be grouped, so one problem may be listed several times: ${e}`, `没能归类，同一个毛病可能重复列出：${e}`)); return r.issues; });
-    if (before) r.since = await settleAccounts(before.run, before.file, states, r.issues, whole, doubtful(), undone);
+    if (before) r.since = await settleAccounts(before.run, before.file, states, r.issues, whole, unsure, uncounted(), undone);
     r.failed = null;
   } catch (e) {
     r.failed = e instanceof Error ? e.message : String(e);
@@ -321,7 +323,7 @@ async function run(site: string, url: string, out: string, again?: Walk, before?
   say(`${r.failed ? "stopped" : "done"}: ${r.issues.length} issues, ${r.rejected.length} rejected, ${r.unchecked.length} unchecked, looked at ${r.inspected}/${r.photographed} screens, ${r.gaps.length} gaps, ${spent()}`);
   for (const i of r.issues) console.log(`  - [${i.severity}]${i.since ? ` [${i.since}]` : ""} ${i.title} (${[...new Set(i.findings.map((f) => f.size))].join(", ")})`);
   sayOld();
-  if (r.failed || !complete || (r.inspected === 0 && !values["only-old"]) || r.inspected !== r.photographed) return 1;
+  if (r.failed || !complete || r.since?.unclear.length || (r.inspected === 0 && !values["only-old"]) || r.inspected !== r.photographed) return 1;
   const bad = [...r.issues, ...(r.since?.still ?? [])];
   return worst && bad.some((i) => RANK.indexOf(i.severity) <= RANK.indexOf(worst)) ? 3 : 0;
 }
