@@ -136,15 +136,17 @@ This part is about layout mistakes.
 
 I tested it on 16 layout mistakes that had been fixed in my own websites. For each one squint followed the same fixed walk through the version before the fix and the version after it.
 
-- **Found:** 15 of 16. One of those is luck: repeated three times, it was reported once. Expect about 14.
-- **Missed:** a picture half covered by a patterned card back. It was missed three times out of three, probably because it looks deliberate.
+- **Found:** 15 of 16.
+- **Missed:** a picture half covered by a patterned card back. It is missed every time, probably because it looks deliberate.
 - **Fixed mistakes reported again:** none.
-- **Other reports on the fixed versions:** 17. In 15 the problem was visible in the photo, though a few were very slight. 2 were wrong.
+- **Other reports on the fixed versions:** 19. In 16 the problem was visible in the photo, though a few were slight. 3 were wrong or a matter of taste.
+- **`recheck`:** on the unchanged versions it called all 28 earlier problems still there. On the fixed versions it called 11 of the 15 fixed; for the other 4 it named something that was still wrong at the same place, or that had moved.
 
 Read these numbers with care:
 
 - squint was developed against these same websites, so expect less on yours.
 - All of it was done with Claude. Another model will score differently.
+- This was done on phone and tablet sizes. The computer size, large text, dark mode and Safari have only been tried on one real site.
 - The walks were fixed in advance. This measures whether it sees a mistake, not whether it finds its way to the screen.
 - The expected answers were written down before the runs, but an AI assistant did the grading from the photos, not a person.
 - The reports were written in Chinese. The English mode has the same instructions and has only been tried on the demo above.
