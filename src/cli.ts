@@ -94,8 +94,11 @@ type Before = { run: SiteRun; file: string; root: string };
 
 if (command === "run" && positionals.length > 2) stop(`squint run takes one site at a time; left over: ${positionals.slice(2).join(" ")}. To have several sites in one report, run them one after another with the same --out.`);
 
-const NAMED = /^[\w-]+=https?:\/\//;
-if (command === "recheck" && arg && (!positionals[2] || NAMED.test(positionals[2]))) {
+const named = (site: string): string => /^[\w-]+=https?:\/\//.test(site) ? site
+  : stop(/^https?:\/\//.test(site) ? `the site needs a name, which the results are called after: mysite=${site}`
+    : `"${site}" is not <name>=<url>, such as mysite=https://example.com. The name has only letters, digits, - and _`);
+if (command === "recheck" && arg) {
+  if (positionals[2]) named(positionals[2]);
   const before = earlier(arg);
   output.lang = before.run.lang ?? "zh";
   output.locale = values.locale ?? LOCALE[output.lang];
@@ -104,7 +107,10 @@ if (command === "recheck" && arg && (!positionals[2] || NAMED.test(positionals[2
   const out = resolve(process.argv.some((a) => /^--out(=|$)/.test(a)) ? values.out : "runs/recheck");
   if (out === before.root) stop("the results would overwrite the earlier ones; choose another --out");
   await start(positionals[2] ?? `${before.run.site}=${before.run.url}`, out, before);
-} else if (command === "run" && arg && NAMED.test(arg) && Number.isInteger(steps) && steps > 0) await start(arg, resolve(values.out));
+} else if (command === "run" && arg) {
+  if (!(Number.isInteger(steps) && steps > 0)) stop("--steps takes a whole number above 0");
+  await start(named(arg), resolve(values.out));
+}
 else if (command === "login" && arg && /^https?:\/\//.test(arg) && values.auth) await signIn(arg, values.auth);
 else if (command === "report") report(resolve(arg ?? values.out));
 else { console.error(HELP); process.exit(2); }

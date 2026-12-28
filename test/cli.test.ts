@@ -175,3 +175,12 @@ test("a second site is refused instead of being left out without a word", async 
   assert.match(r.out, /one site at a time.*b=/);
   assert.ok(!existsSync(out));
 });
+
+test("an address without a name is explained in a line, not answered with the whole help page", async () => {
+  const [bare, nohttp, again, none] = await Promise.all([squint(["run", home]), squint(["run", "shop=example.com"]), squint(["recheck", "m.json", home]), squint([])]);
+  for (const r of [bare, nohttp, again]) { assert.equal(r.code, 2); assert.doesNotMatch(r.out, /--quick/); }
+  assert.ok(bare.out.includes(`mysite=${home}`), bare.out);
+  assert.match(nohttp.out, /"shop=example.com".*https:\/\//);
+  assert.ok(again.out.includes(`mysite=${home}`), again.out);
+  assert.match(none.out, /--quick/);
+});
