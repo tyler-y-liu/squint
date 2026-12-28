@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
+import { count as plural, output, quote, t } from "./lang.ts";
 import { locate, patiently } from "./locate.ts";
 import { listControls, markControl, measure, pendingImages, scrollMain } from "./page-scripts.ts";
 import type { Act, Size, Tile } from "./types.ts";
@@ -21,7 +22,7 @@ const view = (page: Page) => page.evaluate(() => ({ W: Math.round(visualViewport
 
 export async function open(browser: Browser, size: Size, home: string, dpr = size.dpr): Promise<{ ctx: BrowserContext; page: Page; settled: Settled }> {
   const ctx = await browser.newContext({
-    viewport: { width: size.width, height: size.height }, deviceScaleFactor: dpr, isMobile: size.mobile, hasTouch: size.mobile, locale: "zh-HK",
+    viewport: { width: size.width, height: size.height }, deviceScaleFactor: dpr, isMobile: size.mobile, hasTouch: size.mobile, locale: output.locale,
   });
   try {
     await ctx.route("**/*", (r) => {
@@ -146,7 +147,7 @@ export async function perform(page: Page, act: Act, home: string): Promise<Settl
 async function press(page: Page, act: Exclude<Act, { do: "goto" | "wait" }>): Promise<void> {
   if (act.do === "tap" || act.do === "hold") {
     const at = await locate(page, act);
-    if (!at) throw new ActError("missing", `「${act.what}」 is not on this screen`);
+    if (!at) throw new ActError("missing", `${quote(act.what)} is not on this screen`);
     if (act.do === "tap") await page.touchscreen.tap(at.x, at.y);
     else await hold(page, at, act.seconds);
   } else {
@@ -172,16 +173,16 @@ export async function photograph(page: Page, base: string, max = MAX_TILES): Pro
   const tiles: Tile[] = [];
   for (let i = 0; i < Math.min(count, max); i++) {
     let top = start.top;
-    if (count > 1) { top = (await scrollTo(page, i * step)).top; if ((await settle(page, 5000, 900)) === "loading") gaps.push(`第 ${i + 1} 屏的图没加载完`); }
+    if (count > 1) { top = (await scrollTo(page, i * step)).top; if ((await settle(page, 5000, 900)) === "loading") gaps.push(t(`pictures on screenful ${i + 1} had not finished loading`, `第 ${i + 1} 屏的图没加载完`)); }
     if (i && top <= tiles[i - 1]!.scrollY) break;
     const file = `${base}-${i}.png`;
     writeFileSync(file, await page.screenshot());
     tiles.push({ file, scrollY: top, hints: await page.evaluate(measure, await view(page)) });
   }
   if (count > 1) await scrollTo(page, start.top);
-  if (count > max) gaps.push(`太长，后面 ${count - max} 屏没看`);
+  if (count > max) gaps.push(t(`too long: the last ${plural(count - max, "screenful")} not looked at`, `太长，后面 ${count - max} 屏没看`));
   // Content that is too wide also stops the browser from scrolling all the way down.
-  else if (tiles.at(-1)!.scrollY + start.view < start.full - 8) gaps.push("最下面一截滚不到，没拍");
-  if (start.others) gaps.push(`还有 ${start.others} 块自己能滚的区域，只看了露出来的部分`);
+  else if (tiles.at(-1)!.scrollY + start.view < start.full - 8) gaps.push(t("the very bottom could not be scrolled to, so it was not photographed", "最下面一截滚不到，没拍"));
+  if (start.others) gaps.push(t(`${plural(start.others, "more area")} with its own scrolling: only the visible part was looked at`, `还有 ${start.others} 块自己能滚的区域，只看了露出来的部分`));
   return { tiles, gaps };
 }

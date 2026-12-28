@@ -22,7 +22,10 @@ export type Stop = {
   /** The action failed on the walk too, and put the page back by loading it again. */
   fails?: boolean;
 };
-export type Walk = { site: string; url: string; sideways: boolean; stops: Stop[]; notes: string[] };
+export type Walk = { site: string; url: string; sideways: boolean; stops: Stop[]; notes: string[];
+  /** Browser language of the walk. Buttons are found again by their text, so a repeat needs the same one. */
+  locale?: string;
+};
 
 export type Hint = { kind: string; el: string; detail: string };
 export type Tile = { file: string; scrollY: number; hints: Hint[] };

@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Browser, Page } from "playwright-core";
 import { ActError, open, perform, photograph, scrollTo, type Settled } from "./browser.ts";
+import { t } from "./lang.ts";
 import type { Finding, Shot, Size, Stop, Walk } from "./types.ts";
 
 export type Replay = { shots: Shot[]; blocked: Finding[]; stoppedAt: string | null; missed: number };
@@ -41,7 +42,7 @@ export async function replay(browser: Browser, walk: Walk, size: Size, dir: stri
       at: async (i, stop, state) => {
         if (!stop.capture) return;
         const { tiles, gaps } = await photograph(page, join(dir, `${walk.site}-${size.name}-${i}`));
-        shots.push({ site: walk.site, size: size.name, stop: i, screen: stop.screen, tiles, gaps: state === "loading" ? ["还在加载就拍了", ...gaps] : gaps });
+        shots.push({ site: walk.site, size: size.name, stop: i, screen: stop.screen, tiles, gaps: state === "loading" ? [t("photographed while still loading", "还在加载就拍了"), ...gaps] : gaps });
       },
       broke: async (i, stop, e) => {
         stoppedAt ??= `${stop.screen}: ${e instanceof Error ? e.message : e}`;
@@ -63,6 +64,6 @@ async function blockedFinding(page: Page, walk: Walk, size: Size, i: number, e: 
   return {
     id: "", site: walk.site, size: size.name, stop: i, screen: walk.stops[i]!.screen, source: "replay", severity: "blocks", box: r,
     scrollY: (await scrollTo(page, null)).top,
-    title: `按不到：${e.message.slice(0, 80)}`, detail: `在普通手机尺寸按得到，在这个尺寸按不到。${e.message}`,
+    title: t(`Cannot be pressed: ${e.message.slice(0, 80)}`, `按不到：${e.message.slice(0, 80)}`), detail: t(`It can be pressed on an ordinary phone, but not at this size. ${e.message}`, `在普通手机尺寸按得到，在这个尺寸按不到。${e.message}`),
   };
 }

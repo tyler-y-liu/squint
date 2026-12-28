@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import { launch } from "./browser.ts";
 import { confirm } from "./confirm.ts";
 import { explore } from "./explore.ts";
+import { LOCALE, output, quote, t, type Lang } from "./lang.ts";
 import { droppedBelow, look } from "./look.ts";
 import { assemble, merge, type Issue } from "./merge.ts";
 import { usage } from "./model.ts";
@@ -21,19 +22,29 @@ export type SiteRun = {
   /** Screens a reviewer really looked at, out of those photographed. */
   inspected: number; photographed: number;
   seconds: number; calls: number; listUsd: number; sideways: boolean;
+  /** Missing in results from before there was a choice; those are Chinese. */
+  lang?: Lang;
   /** Set when the run stopped early; the rest is then what was known by then. */
   failed: string | null;
 };
 
-const HELP = `squint run <name>=<url> [--steps 30] [--out runs/latest] [--walk saved.json]
+const HELP = `squint run <name>=<url> [--steps 30] [--out runs/latest] [--walk saved.json] [--lang en|zh] [--locale en-US]
+  --steps   how many actions to take while walking the site
+  --walk    repeat a saved walk (<out>/<name>/walk.json) instead of exploring
+  --lang    language of the report
+  --locale  browser language the site sees; by default that of the saved walk, else en-US, or zh-HK with --lang zh
 squint report <out>     rebuild report.html from the site results in <out>
 Exit code: 0 looked at everything it photographed, 1 something was not looked at, 2 wrong usage.`;
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: {
   steps: { type: "string", default: "30" }, out: { type: "string", default: "runs/latest" }, walk: { type: "string" },
+  lang: { type: "string", default: "en" }, locale: { type: "string" },
 } });
 const [command, arg] = positionals;
 const steps = Number(values.steps);
+if (values.lang !== "en" && values.lang !== "zh") { console.error(HELP); process.exit(2); }
+output.lang = values.lang;
+output.locale = values.locale ?? LOCALE[output.lang];
 
 if (command === "run" && arg && /^[\w-]+=https?:\/\//.test(arg) && Number.isInteger(steps) && steps > 0) {
   const cut = arg.indexOf("=");
@@ -45,7 +56,7 @@ async function run(site: string, url: string, out: string): Promise<number> {
   const t0 = Date.now(), dir = join(out, site), file = join(out, `${site}.json`);
   const seconds = () => Math.round((Date.now() - t0) / 1000);
   const say = (m: string) => console.log(`[${site} ${seconds()}s] ${m}`);
-  const r: SiteRun = { site, url, issues: [], rejected: [], unchecked: [], gaps: [], inspected: 0, photographed: 0, seconds: 0, calls: 0, listUsd: 0, sideways: false, failed: "没跑完" };
+  const r: SiteRun = { site, url, issues: [], rejected: [], unchecked: [], gaps: [], inspected: 0, photographed: 0, seconds: 0, calls: 0, listUsd: 0, sideways: false, lang: output.lang, failed: t("stopped half-way", "没跑完") };
   const gap = (m: string) => { r.gaps.push(m); say(`! ${m}`); };
   const save = () => writeFileSync(file, JSON.stringify({ ...r, seconds: seconds(), ...usage }, null, 1));
   mkdirSync(dir, { recursive: true });
@@ -58,6 +69,7 @@ async function run(site: string, url: string, out: string): Promise<number> {
     const walk: Walk = values.walk
       ? { ...JSON.parse(readFileSync(values.walk, "utf8")), site, url }
       : await explore(browser, site, url, steps, dir);
+    if (!values.locale && walk.locale) output.locale = walk.locale;
     writeFileSync(join(dir, "walk.json"), JSON.stringify(walk, null, 1));
     walk.notes.forEach(gap);
     r.sideways = walk.sideways;
@@ -65,19 +77,19 @@ async function run(site: string, url: string, out: string): Promise<number> {
     say(`walked ${captured.length} screens: ${captured.map((s) => s.screen).join(" / ")}`);
 
     const { ref, targets } = plan(walk.sideways);
-    if (walk.sideways) gap("一打开就要求横着用，所以只看横屏尺寸");
+    if (walk.sideways) gap(t("the site asks to be held sideways, so only sideways sizes were looked at", "一打开就要求横着用，所以只看横屏尺寸"));
     const replays = await pool([ref, ...targets], 3, async (size) => ({ size, ...(await replay(browser, walk, size, dir)) }),
-      (s, e) => { complete = false; gap(`${s.name} 尺寸没走成：${e}`); });
-    for (const p of replays) if (p.stoppedAt) gap(`${p.size.name} 尺寸走到一半断了（${p.stoppedAt}），${p.missed ? `有 ${p.missed} 个画面没拍` : "后来接上了"}`);
+      (s, e) => { complete = false; gap(t(`size ${s.name} could not be walked: ${e}`, `${s.name} 尺寸没走成：${e}`)); });
+    for (const p of replays) if (p.stoppedAt) gap(t(`size ${p.size.name} lost the way (${p.stoppedAt}); ${p.missed ? `screens not photographed: ${p.missed}` : "found it again later"}`, `${p.size.name} 尺寸走到一半断了（${p.stoppedAt}），${p.missed ? `有 ${p.missed} 个画面没拍` : "后来接上了"}`));
     const refs = replays.find((p) => p.size === ref)?.shots ?? [];
     const shots = replays.flatMap((p) => p.shots);
-    for (const s of shots) for (const g of s.gaps) gap(`${s.size}「${s.screen}」${g}`);
+    for (const s of shots) for (const g of s.gaps) gap(`${s.size}${t(" ", "")}${quote(s.screen)}${t(": ", "")}${g}`);
     // The reference is inspected as well: most people hold a phone like it. It has nothing to be compared with.
     const refOf = (s: { size: string; stop: number }) => (s.size === ref.name ? undefined : refs.find((r) => r.stop === s.stop));
     r.photographed = shots.length;
     say(`photographed ${shots.length} screens at ${targets.length + 1} sizes`);
 
-    const seen = await pool(shots, 4, (s) => look(s, refOf(s), s.size === ref.name), (s, e) => { complete = false; gap(`${s.size}「${s.screen}」没看成：${e}`); });
+    const seen = await pool(shots, 4, (s) => look(s, refOf(s), s.size === ref.name), (s, e) => { complete = false; gap(t(`${s.size} ${quote(s.screen)} could not be looked at: ${e}`, `${s.size}「${s.screen}」没看成：${e}`)); });
     r.inspected = seen.length;
     // If a control cannot be pressed on the reference device either, the replay broke, not the layout.
     const refBlocked = new Set(replays.find((p) => p.size === ref)?.blocked.map((b) => b.stop));
@@ -87,15 +99,15 @@ async function run(site: string, url: string, out: string): Promise<number> {
 
     const checked = (await pool([...Map.groupBy(found, (f) => f.size)], 3, ([name, list]) =>
       confirm(browser, walk, sizeOf(name), list, (stop) => shots.find((s) => s.size === name && s.stop === stop), (stop) => refOf({ size: name, stop }), dir, out,
-        (g, e) => gap(`${name}「${g[0]!.screen}」有 ${g.length} 条没复核成：${e}`)),
-      ([name], e) => gap(`${name} 尺寸没复核成：${e}`))).flat();
+        (g, e) => gap(t(`${name} ${quote(g[0]!.screen)}: no second look at ${g.length} of its reports: ${e}`, `${name}「${g[0]!.screen}」有 ${g.length} 条没复核成：${e}`))),
+      ([name], e) => gap(t(`size ${name} got no second look: ${e}`, `${name} 尺寸没复核成：${e}`)))).flat();
     const byId = new Map(checked.map((f) => [f.id, f]));
     const all = found.map((f) => byId.get(f.id) ?? { ...f, verdict: "unchecked" as const });
     r.rejected = all.filter((f) => f.verdict === "not-real");
     r.unchecked = all.filter((f) => f.verdict === "unchecked");
     if (r.unchecked.length) complete = false;
     const real = all.filter((f) => f.verdict === "real");
-    r.issues = await merge(real).catch((e) => { gap(`没能归类，同一个毛病可能重复列出：${e}`); return assemble(real, []); });
+    r.issues = await merge(real).catch((e) => { gap(t(`could not be grouped, so one problem may be listed several times: ${e}`, `没能归类，同一个毛病可能重复列出：${e}`)); return assemble(real, []); });
     r.failed = null;
   } catch (e) {
     r.failed = e instanceof Error ? e.message : String(e);

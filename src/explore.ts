@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Browser } from "playwright-core";
 import { ActError, controls, difference, open, perform, type Settled } from "./browser.ts";
+import { count, output, quote, t } from "./lang.ts";
 import { ask } from "./model.ts";
 import { plan } from "./sizes.ts";
 import type { Act, Stop, Walk } from "./types.ts";
@@ -15,20 +16,20 @@ Some pages draw their buttons in a picture (canvas), so they are missing from th
 If a drawn button does nothing when tapped, it may have to be held down (a train, a car, a pedal): use hold. If something is still moving or loading, use wait. In a game, finish at least one whole round: the question often comes only after the scene has played out.
 Writes to the server are blocked, so something that needs saving may fail: go elsewhere then.`;
 
-const SCHEMA = {
+const schema = () => ({
   type: "object",
   properties: {
-    screen: { type: "string", description: "Short name for this KIND of screen, in Chinese. The same layout with another word, station, question or level is the same kind: use the earlier name again, letter for letter" },
+    screen: { type: "string", description: `Short name for this KIND of screen, in ${t("English", "Chinese")}. The same layout with another word, station, question or level is the same kind: use the earlier name again, letter for letter` },
     turn: { type: "boolean", description: "True only if the page does nothing but ask the user to turn the device sideways" },
     do: { enum: ["click", "tap", "hold", "wait", "fill", "goto", "done"] },
     index: { type: "integer", description: "Control number, for click and fill" },
-    text: { type: "string", description: "Text for fill; a path starting with / for goto; for tap and hold, what to press, described so that it can be found by eye at another screen size, in Chinese" },
+    text: { type: "string", description: `Text for fill; a path starting with / for goto; for tap and hold, what to press, described so that it can be found by eye at another screen size, in ${t("English", "Chinese")}` },
     seconds: { type: "number", description: "For hold: how long, 1 to 10" },
     goal: { type: "integer", description: "If this action presses one of the numbered goals: its number" },
-    drawn: { type: "array", items: { type: "string" }, maxItems: 12, description: "Only for a menu drawn in the picture and missing from the controls: each level, line or game it offers, described so that it can be found by eye, in Chinese. Otherwise leave out" },
+    drawn: { type: "array", items: { type: "string" }, maxItems: 12, description: `Only for a menu drawn in the picture and missing from the controls: each level, line or game it offers, described so that it can be found by eye, in ${t("English", "Chinese")}. Otherwise leave out` },
   },
   required: ["screen", "turn", "do"],
-};
+});
 type Reply = { screen: string; turn: boolean; do: "click" | "tap" | "hold" | "wait" | "fill" | "goto" | "done"; index?: number; text?: string; seconds?: number; goal?: number; drawn?: string[] };
 /** A new label or a picked answer changes about this much of a phone screen; a blinking light changes less. */
 export const CHANGED = 0.005;
@@ -82,7 +83,7 @@ export async function explore(browser: Browser, site: string, url: string, steps
       const left = goals.filter((n) => !pressed.has(n));
       const playing: string = opened && i - opened.step <= ROUND ? opened.name : "";
       const r: Reply = await ask<Reply>({
-        system: SYSTEM, schema: SCHEMA, model: "claude-sonnet-5-6",
+        system: SYSTEM, schema: schema(), model: "claude-sonnet-5-6",
         parts: [{ image }, { text: [
           `Path: ${new URL(page.url()).pathname}. Step ${i + 1} of ${steps}.`,
           `Captured so far: ${stops.filter((s) => s.capture).map((s) => s.screen).join(" / ") || "none"}`,
@@ -95,7 +96,7 @@ export async function explore(browser: Browser, site: string, url: string, steps
       for (const c of list) if (c.name && !offered.has(plain(c.name))) offered.set(plain(c.name), r.screen);
       for (const d of r.drawn ?? []) if (!offered.has(d)) { offered.set(d, r.screen); drawn.add(d); }
       if (r.turn && !sideways && i === 0) return await explore(browser, site, url, steps, dir, true);
-      if (r.turn) notes.push(`「${r.screen}」要求把手机转过来，这次没看`);
+      if (r.turn) notes.push(t(`${quote(r.screen)} asks for the phone to be turned; not looked at this time`, `「${r.screen}」要求把手机转过来，这次没看`));
       const c = r.index === undefined ? undefined : list.find((x) => x.index === r.index);
       let act: Act | null = null;
       if (r.do === "goto" && r.text?.startsWith("/")) act = { do: "goto", path: r.text };
@@ -133,8 +134,11 @@ export async function explore(browser: Browser, site: string, url: string, steps
     }
   } finally { await blank.close(); await ctx.close(); }
   const captured = stops.filter((s) => s.capture).length;
-  if (captured < 3) notes.push(`只走到 ${captured} 个画面，后面的内容没看`);
+  if (captured < 3) notes.push(t(`only ${count(captured, "screen")} reached; nothing beyond was looked at`, `只走到 ${captured} 个画面，后面的内容没看`));
   const missed = [...offered.keys()].filter((n) => !pressed.has(n) && !drawn.has(n));
-  if (missed.length) notes.push(`有 ${missed.length} 个按钮或链接没按过，后面的画面没看：${missed.slice(0, 12).map((n) => `「${n.slice(0, 14)}」`).join("")}${missed.length > 12 ? "…" : ""}`);
-  return { site, url, sideways, stops, notes };
+  if (missed.length) {
+    const names = missed.slice(0, 12).map((n) => quote(n.slice(0, output.lang === "zh" ? 14 : 30))).join(t(", ", "")) + (missed.length > 12 ? "…" : "");
+    notes.push(t(`${count(missed.length, "button or link", "buttons or links")} never pressed, so what they open was not looked at: ${names}`, `有 ${missed.length} 个按钮或链接没按过，后面的画面没看：${names}`));
+  }
+  return { site, url, sideways, stops, notes, locale: output.locale };
 }

@@ -14,6 +14,7 @@ before(async () => {
   // Stands in for the model: answers by the shape it is asked for, and fails on the stage named in FAIL.
   writeFileSync(stub, `#!/usr/bin/env node
 const s = process.argv[process.argv.indexOf("--json-schema") + 1]; let n = "";
+if (process.env.ASKED) require("node:fs").appendFileSync(process.env.ASKED, s + "\\n");
 process.stdin.on("data", (d) => (n += d)).on("end", () => {
   const stage = s.includes('"findings"') ? "look" : s.includes('"verdicts"') ? "confirm" : "merge";
   const reply = { look: { findings: [{ title: "t", detail: "d", severity: "blocks", tile: 7, box: [0, 0, 50, 50] }] },
@@ -28,15 +29,15 @@ process.stdin.on("data", (d) => (n += d)).on("end", () => {
 });
 after(() => server.close());
 
-const squint = (args: string[], fail = "") => new Promise<{ code: number | null; out: string }>((resolve) => {
-  const p = spawn(process.execPath, ["src/cli.ts", ...args], { env: { ...process.env, SQUINT_CLAUDE: stub, FAIL: fail } });
+const squint = (args: string[], fail = "", asked = "") => new Promise<{ code: number | null; out: string }>((resolve) => {
+  const p = spawn(process.execPath, ["src/cli.ts", ...args], { env: { ...process.env, SQUINT_CLAUDE: stub, FAIL: fail, ASKED: asked } });
   let out = "";
   p.stdout.on("data", (d) => (out += d)); p.stderr.on("data", (d) => (out += d));
   p.on("close", (code) => resolve({ code, out }));
 });
-const run = async (name: string, fail = "", url = home) => {
+const run = async (name: string, fail = "", url = home, ...more: string[]) => {
   const out = join(dir, name);
-  const r = await squint(["run", `m=${url}`, "--walk", walk, "--out", out], fail);
+  const r = await squint(["run", `m=${url}`, "--walk", walk, "--out", out, ...more], fail, `${out}.asked`);
   return { ...r, dir: out, json: JSON.parse(readFileSync(join(out, "m.json"), "utf8")) };
 };
 
@@ -54,7 +55,7 @@ test("when the model answers nothing, the run fails and the report does not clai
   assert.equal(r.code, 1);
   assert.deepEqual([r.json.inspected, r.json.photographed, r.json.gaps.length], [0, 6, 6]);
   await squint(["report", r.dir]);
-  assert.match(readFileSync(join(r.dir, "report.html"), "utf8"), /看了 0 个画面（拍了 6 个/);
+  assert.match(readFileSync(join(r.dir, "report.html"), "utf8"), /Looked at 0 photographed screens \(of 6;/);
 });
 
 test("confirmed problems survive a failed grouping step", async () => {
@@ -76,4 +77,37 @@ test("a run that breaks replaces the older good result, so nobody reads a stale 
 
 test("nonsense arguments are refused instead of walking zero screens", async () => {
   assert.equal((await squint(["run", `m=${home}`, "--steps", "ten"])).code, 2);
+});
+
+test("a report is in one language throughout, and the reviewer is asked to write in it too", async () => {
+  const both = async (name: string, ...more: string[]) => {
+    // A failed grouping adds a gap, so the notes are covered as well.
+    const r = await run(name, "merge", home, ...more);
+    await squint(["report", r.dir]);
+    return { said: r.out + JSON.stringify(r.json), page: readFileSync(join(r.dir, "report.html"), "utf8"), asked: readFileSync(`${r.dir}.asked`, "utf8") };
+  };
+  const [en, zh] = await Promise.all([both("en"), both("zh", "--lang", "zh")]);
+  assert.doesNotMatch(en.said + en.page, /\p{Script=Han}|[「」（），：、]/u);
+  assert.doesNotMatch(en.asked, /Chinese/);
+  assert.match(en.asked, /plain English/);
+  // report was not told the language: it follows the run.
+  assert.match(zh.page, /找到 6 个问题/);
+  assert.match(zh.asked, /plain simplified Chinese/);
+  assert.doesNotMatch(zh.asked, /English/);
+});
+
+test("a site is shown the browser language that was asked for, and a repeated walk keeps its own", async () => {
+  const heard: Record<string, string[]> = { "/own": [], "/told": [] };
+  const listen = (q: { url?: string; headers: Record<string, unknown> }) => heard[q.url ?? ""]?.push(String(q.headers["accept-language"]));
+  server.on("request", listen);
+  const french = join(dir, "french.json");
+  writeFileSync(french, JSON.stringify({ ...JSON.parse(readFileSync(walk, "utf8")), locale: "fr-FR" }));
+  await Promise.all([run("own", "", `${home}own`, "--walk", french), run("told", "", `${home}told`, "--walk", french, "--locale", "de-DE")]);
+  server.off("request", listen);
+  assert.ok(heard["/own"]!.length && heard["/own"]!.every((l) => l.startsWith("fr-FR")), heard["/own"]!.join());
+  assert.ok(heard["/told"]!.length && heard["/told"]!.every((l) => l.startsWith("de-DE")), heard["/told"]!.join());
+});
+
+test("an unknown report language is refused", async () => {
+  assert.equal((await squint(["run", `m=${home}`, "--lang", "fr"])).code, 2);
 });

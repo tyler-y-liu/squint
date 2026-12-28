@@ -1,3 +1,4 @@
+import { t } from "./lang.ts";
 import type { Size } from "./types.ts";
 
 export const REFERENCE: Size = { name: "ref", width: 390, height: 844, dpr: 2, mobile: true };
@@ -29,13 +30,14 @@ export function plan(sideways: boolean): { ref: Size; targets: Size[] } {
     : { ref: REFERENCE, targets: TARGETS };
 }
 
-export const LABEL: Record<string, string> = {
-  ref: "普通手机 390×844",
-  refw: "平板横屏 1180×746",
-  lands: "小手机横屏 667×331",
-  tiny: "小手机 320×568",
-  short: "矮手机 375×553",
-  land: "手机横屏 844×342",
-  padp: "平板竖屏 768×954",
-  padl: "平板横屏 1024×698",
+const LABEL: Record<string, [en: string, zh: string]> = {
+  ref: ["ordinary phone", "普通手机"],
+  refw: ["tablet sideways", "平板横屏"],
+  lands: ["small phone sideways", "小手机横屏"],
+  tiny: ["small phone", "小手机"],
+  short: ["short phone", "矮手机"],
+  land: ["phone sideways", "手机横屏"],
+  padp: ["tablet upright", "平板竖屏"],
+  padl: ["tablet sideways", "平板横屏"],
 };
+export const label = (name: string): string => { const { width, height } = sizeOf(name); return `${t(...LABEL[name]!)} ${width}×${height}`; };

@@ -64,7 +64,7 @@ test("a button the ordinary phone shows at once and this one does not is always 
     tiles: [{ file: "", scrollY: 0, hints: els.map((el) => ({ kind: "button-just-below-screen", el, detail: "" })) }] });
   const [f, ...more] = droppedBelow(shot("short", 'button "Next"', 'a "Terms"'), shot("ref", 'a "Terms"'));
   assert.equal(more.length, 0);
-  assert.match(f!.title, /「Next」$/);
+  assert.match(f!.title, /“Next”$/);
   assert.deepEqual(droppedBelow(shot("short", 'a "Terms"'), shot("ref", 'a "Terms"')), []);
   assert.deepEqual(droppedBelow(shot("ref", 'button "Next"'), undefined), []);
 });

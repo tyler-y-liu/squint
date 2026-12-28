@@ -1,12 +1,14 @@
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 export type Part = { text: string } | { image: string };
 export type Ask = { system: string; parts: Part[]; schema: object; model?: string };
 
-const CLI = process.env.SQUINT_CLAUDE ?? join(homedir(), ".local/bin/claude");
+// The installer's own place first: a job without a login shell often has no PATH to it.
+const INSTALLED = join(homedir(), ".local/bin/claude");
+const CLI = process.env.SQUINT_CLAUDE ?? (existsSync(INSTALLED) ? INSTALLED : "claude");
 export const usage = { calls: 0, listUsd: 0 };
 
 function once<T>({ system, parts, schema, model = "claude-opus-5-6" }: Ask): Promise<T> {
@@ -22,7 +24,7 @@ function once<T>({ system, parts, schema, model = "claude-opus-5-6" }: Ask): Pro
     const timer = setTimeout(() => child.kill(), 150_000);
     child.stdout.on("data", (d) => (out += d));
     child.stderr.on("data", (d) => (err += d));
-    child.on("error", reject);
+    child.on("error", (e) => { clearTimeout(timer); reject(new Error(`cannot start Claude Code (${CLI}): ${e.message}. Install it, or set SQUINT_CLAUDE to its path`)); });
     child.on("close", (code) => {
       clearTimeout(timer);
       const line = out.trim().split("\n").at(-1) ?? "";
