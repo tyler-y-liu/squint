@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { allowed, worthwhile } from "../src/browser.ts";
-import { cropRect } from "../src/confirm.ts";
+import { cropRect, outside } from "../src/confirm.ts";
 import { pace } from "../src/explore.ts";
 import { beside, droppedBelow, toCssBox } from "../src/look.ts";
 import { lookalikes, tally } from "../src/measured.ts";
@@ -32,6 +32,14 @@ test("a box drawn outside the photo still gives a croppable area on the screen",
   assert.ok(c.x >= 0 && c.x + c.width <= tiny.width && c.y + c.height <= tiny.height);
   const edge = cropRect(toCssBox([9999, 9999, 9999, 9999], tiny), tiny.width, tiny.height);
   assert.ok(edge.width > 0 && edge.height > 0);
+  // Measured in the page, not drawn by the model, a place can lie far outside.
+  for (const [x, y] of [[400, 200], [-300, 200], [100, 2000], [100, -900]] as const) {
+    const r = cropRect({ x, y, w: 44, h: 20 }, tiny.width, tiny.height);
+    assert.ok(r.x >= 0 && r.y >= 0 && r.width > 9 && r.height > 9 && r.x + r.width <= tiny.width && r.y + r.height <= tiny.height, JSON.stringify(r));
+    assert.equal(outside({ x, y, w: 44, h: 20 }, tiny.width, tiny.height).length, 1);
+  }
+  assert.deepEqual(outside({ x: 0, y: 0, w: 0, h: 0 }, tiny.width, tiny.height), []);
+  assert.deepEqual(outside({ x: 300, y: 200, w: 44, h: 20 }, tiny.width, tiny.height), []);
 });
 
 test("grouping never loses or repeats a confirmed problem, even if the model garbles the ids", () => {

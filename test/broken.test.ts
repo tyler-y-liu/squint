@@ -43,6 +43,7 @@ const pages: Record<string, string> = {
   "/faults": `<img src="/gone.png?key=secret"><script>fetch('/api/me');fetch('/api/list');navigator.serviceWorker.register('/sw.js');fetch('/x',{method:'POST',keepalive:true}).catch(()=>{})</script><a href="/nowhere">more</a>`,
   "/throws": `<button onclick="null.boom">go</button><img src="/1.png"><img src="/2.png"><script>navigator.serviceWorker.register('/sw.js').then(r=>r.addEventListener('updatefound',()=>{}))</script>`,
   "/small": `<input id=q value=1><input type=checkbox id=c><div id=h></div><script>h.attachShadow({mode:'open'}).innerHTML='<p>0</p>'</script><button onclick="q.value=2">plus</button><button onclick="c.checked=true">all</button><button onclick="h.shadowRoot.firstChild.textContent=1">part</button><button onclick="document.cookie='a=1'">cookie</button><button>nothing</button>`,
+  "/pushed-out": `<style>#b{position:fixed;top:200px}@media(max-width:350px){#b{left:400px}}</style><h1>shop</h1><button id=b onclick="this.remove()">Next</button><a href="#">more</a>`,
   "/hover": `<div onmouseenter="m.hidden=false"><button>menu</button><p id=m hidden>one</p></div>`,
 };
 let browser: Browser, site: Server, home = "";
@@ -125,4 +126,13 @@ test("what the browser reports is listed when two visits agree, without keys fro
   assert.doesNotMatch(JSON.stringify(code), /addEventListener/);
   const once = titles("/throws", visits.filter((v) => v.size === "ref"));
   assert.deepEqual([once.sure.length, once.unsure.length], [0, 3]);
+});
+
+test("a button pushed off the side of the screen gets its second look, and does not cost the other reports theirs", async () => {
+  const w = walk("/pushed-out", "Next"), { blocked } = await replay(browser, w, TARGETS[0]!, dir);
+  assert.match(blocked[0]?.title ?? "", /outside of the viewport/);
+  const other = { ...blocked[0]!, id: "other", stop: 1, box: { x: 0, y: 0, w: 9, h: 9 } };
+  w.stops[0]!.next = null;
+  const seen = await confirm(browser, w, TARGETS[0]!, [...blocked, other], () => undefined, () => undefined, dir, dir, (_, e) => { throw e; });
+  assert.deepEqual(seen.map((f) => f.verdict), ["real", "real"]);
 });
