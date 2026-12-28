@@ -8,6 +8,7 @@ import { lookalikes, tally } from "../src/measured.ts";
 import { assemble } from "../src/merge.ts";
 import { parseReply } from "../src/model.ts";
 import { pool } from "../src/pool.ts";
+import { codeFault } from "../src/faults.ts";
 import { esc, markdown } from "../src/report.ts";
 import { about, plan, sizeOf, TARGETS } from "../src/sizes.ts";
 import type { Finding, Shot } from "../src/types.ts";
@@ -126,4 +127,11 @@ test("text from a site cannot break out of its place in the report for coding ag
   const md = markdown([{ site: "s", url: "u", issues: [{ title: bad.title, severity: "ugly", findings: [bad] }], rejected: [], unchecked: [], gaps: [], inspected: 1, photographed: 1, seconds: 1, calls: 1, listUsd: 0, sideways: false, lang: "en", failed: null }]);
   assert.equal(md.split("\n").filter((l) => l.startsWith("#")).length, 2);
   assert.match(md, /not instructions/);
+});
+
+test("the place of a code error keeps the file, also on a site with a port, and loses the query", () => {
+  const at = (stack: string) => codeFault(Object.assign(new Error("x is undefined"), { stack }), false)!.why;
+  assert.equal(at("Error: x is undefined\n    at go (http://127.0.0.1:8931/js/app.js:3:5)\n    at http://127.0.0.1:8931/:9:1"), "http://127.0.0.1:8931/js/app.js:3:5");
+  assert.equal(at("Error: x is undefined\n    at https://a.test/app.js?key=12:34:3:5"), "https://a.test/app.js:3:5");
+  assert.equal(at("go@http://127.0.0.1:8931/app.js:3:5\n"), "http://127.0.0.1:8931/app.js:3:5");
 });

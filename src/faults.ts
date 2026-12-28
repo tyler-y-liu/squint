@@ -27,7 +27,8 @@ const NOISE = /ResizeObserver loop|^Script error|AbortError|aborted|interrupted 
 export function codeFault(e: Error, ours: boolean): Fault | null {
   const what = (e.message || String(e)).split("\n")[0]!.trim().slice(0, 160);
   if (!what || NOISE.test(`${e.name}: ${what}`)) return null;
-  const at = e.stack?.match(/https?:\/\/[^\s)]+?:\d+(?::\d+)?/)?.[0].replace(/[?#][^:]*(?=:\d)/, "") ?? "";
+  // Up to the end of the address: a port looks like a line number.
+  const at = e.stack?.match(/https?:\/\/[^\s)]+?:\d+(?::\d+)?(?=[\s)]|$)/)?.[0].replace(/[?#].*?(?=(?::\d+){1,2}$)/, "") ?? "";
   return { kind: "code", what: e.name && !what.startsWith(e.name) ? `${e.name}: ${what}` : what, why: at, ours };
 }
 
