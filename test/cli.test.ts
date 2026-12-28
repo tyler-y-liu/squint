@@ -194,3 +194,22 @@ test("a walk that cannot be read is refused before the earlier result is touched
     assert.equal(readFileSync(file, "utf8"), before);
   }
 });
+
+test("a model service that cannot be reached is named with the reason, and neither the key nor a password in the address is shown", async () => {
+  const gone = createServer();
+  await new Promise<void>((r) => gone.listen(0, "127.0.0.1", r));
+  const { port } = gone.address() as AddressInfo;
+  await new Promise((r) => gone.close(r));
+  const out = join(dir, "unreachable"), args = ["run", `m=${home}`, "--walk", walk, "--sizes", "tiny", "--out", out];
+  const given = (url: string, key = "sk-secret") => squint(args, "", "", { SQUINT_API_URL: url, SQUINT_API_KEY: key, SQUINT_MODEL: "eyes" });
+  const down = await given(`http://127.0.0.1:${port}/token-secret/v1`), page = readFileSync(join(out, "report.md"), "utf8");
+  assert.equal(down.code, 1, down.out);
+  for (const said of [down.out, page]) { assert.match(said, new RegExp(`cannot reach the model service at http://127\\.0\\.0\\.1:${port}: .*ECONNREFUSED`)); assert.doesNotMatch(said, /secret/); }
+  // These could never work, and the browser's own words for them repeat the secret.
+  const wrong = await Promise.all([given(`http://me:pw-secret@127.0.0.1:${port}/v1`), given(`127.0.0.1:${port}/secret`), given(`http://127.0.0.1:${port}/v1`, "sk-\nsecret")]);
+  for (const [i, why] of [/SQUINT_API_KEY/, /http/, /SQUINT_API_KEY/].entries()) {
+    assert.equal(wrong[i]!.code, 2, wrong[i]!.out);
+    assert.match(wrong[i]!.out, why);
+    assert.doesNotMatch(wrong[i]!.out, /secret/);
+  }
+});

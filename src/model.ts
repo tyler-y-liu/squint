@@ -20,8 +20,17 @@ export const budget = { usd: Infinity };
 export const gone = (share: number): boolean => usage.listUsd >= budget.usd * share;
 export class OverBudget extends Error { constructor() { super(`the limit of $${budget.usd} was reached`); } }
 
-/** What is wrong with the model settings, before anything is spent. */
-export const misconfigured = (): string | null => (API && !env.SQUINT_MODEL ? "SQUINT_API_URL is set, so SQUINT_MODEL must name a model that can look at images." : null);
+const sent = () => new Headers({ "content-type": "application/json", ...(env.SQUINT_API_KEY ? { authorization: `Bearer ${env.SQUINT_API_KEY}` } : {}) });
+
+/** What is wrong with the model settings, before anything is spent. The values are not repeated: they may hold a password or a key. */
+export function misconfigured(): string | null {
+  if (!API) return null;
+  const url = URL.parse(API);
+  if (!url || !/^https?:$/.test(url.protocol)) return "SQUINT_API_URL must be a whole address, starting with http:// or https://.";
+  if (url.username || url.password) return "SQUINT_API_URL must not hold a user name or password. Put the key into SQUINT_API_KEY.";
+  try { sent(); } catch { return "SQUINT_API_KEY holds a character that cannot be sent, such as a line break."; }
+  return env.SQUINT_MODEL ? null : "SQUINT_API_URL is set, so SQUINT_MODEL must name a model that can look at images.";
+}
 /** Another service does not say what a call cost. */
 export const spent = (): string => `${usage.calls} calls, ${API ? `${usage.tokens} tokens` : `list price $${usage.listUsd.toFixed(2)}`}`;
 
@@ -70,11 +79,18 @@ class Refused extends Error {
   }
 }
 
+/** fetch itself only says "fetch failed". Of the address only the host is shown, because some services take the key as part of it. */
+function unreachable(e: unknown): Error {
+  const { name, cause } = e as Error & { cause?: { code?: string; message?: string } };
+  const why = name === "TimeoutError" ? "no answer within 150 seconds" : [...new Set([cause?.code, cause?.message])].filter(Boolean).join(", ") || name;
+  return new Error(`cannot reach the model service at ${new URL(API!).origin}: ${why}`);
+}
+
 /** Any service that speaks OpenAI's chat completions. `plain` leaves out the JSON mode, which some of them refuse. */
 async function viaApi<T>({ system, parts, schema, small }: Ask, plain: boolean): Promise<T> {
   const res = await fetch(`${API}/chat/completions`, {
     method: "POST", signal: AbortSignal.timeout(150_000),
-    headers: { "content-type": "application/json", ...(env.SQUINT_API_KEY ? { authorization: `Bearer ${env.SQUINT_API_KEY}` } : {}) },
+    headers: sent(),
     body: JSON.stringify({
       model: model(small),
       messages: [
@@ -83,8 +99,8 @@ async function viaApi<T>({ system, parts, schema, small }: Ask, plain: boolean):
       ],
       ...(plain ? {} : { response_format: { type: "json_schema", json_schema: { name: "reply", schema } } }),
     }),
-  });
-  const body = await res.text();
+  }).catch((e) => { throw unreachable(e); });
+  const body = await res.text().catch((e) => { throw unreachable(e); });
   if (!res.ok) throw new Refused(res.status, res.headers.get("retry-after"), body);
   const r = JSON.parse(body);
   usage.calls++;
