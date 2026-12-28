@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { chmodSync, writeFileSync } from "node:fs";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
+import { codeFault, loadFault, sameSite, type Fault } from "./faults.ts";
 import { count as plural, output, quote, t } from "./lang.ts";
 import { locate, patiently } from "./locate.ts";
-import { listControls, markControl, measure, pendingImages, scrollMain } from "./page-scripts.ts";
-import type { Act, Size, Tile } from "./types.ts";
+import { countCalls, listControls, markControl, measure, pendingImages, scrollMain } from "./page-scripts.ts";
+import type { Act, Box, Size, Tile } from "./types.ts";
 
 export const MAX_TILES = 6;
 
@@ -66,7 +67,18 @@ async function signedOut(page: Page, home: string): Promise<boolean> {
   return (signIn(page.url()) && !signIn(home)) || page.locator("input[type=password]:visible").first().isVisible();
 }
 
+/** Counting visitors is a write as well, but no page depends on it. */
+const COUNTER = /\b(track|tracking|telemetry|metrics?|collect|beacon|funnel|events?|logs?|sentry|rum)\b|analytics/i;
+/** Development servers use a socket to reload the page after an edit. The site itself does not need it. */
+const RELOADER = /webpack-hmr|__webpack|livereload|^wss?:\/\/[^/]+\/\?token=/;
 const inFlight = new WeakMap<Page, Set<object>>();
+type Log = { faults: Fault[]; refused: boolean; socket: boolean; visiting: boolean };
+const logs = new WeakMap<Page, Log>();
+/** Has squint refused a write that this site may have needed? */
+export const doubt = (page: Page): boolean => logs.get(page)!.refused;
+export const refusedSocket = (page: Page): boolean => logs.get(page)!.socket;
+/** What the browser reported since the last call. */
+export const takeFaults = (page: Page): Fault[] => logs.get(page)!.faults.splice(0);
 /** What a photo covers, in the page's own pixels. innerWidth is no use: it grows with content that is too wide. */
 const view = (page: Page) => page.evaluate(() => ({ W: Math.round(visualViewport!.width), H: Math.round(visualViewport!.height) }));
 
@@ -76,16 +88,24 @@ export async function open(browser: Browser, size: Size, home: string, dpr = siz
     // The filter below does not see what a service worker or a shared worker sends.
     serviceWorkers: "block",
   });
+  const log: Log = { faults: [], refused: false, socket: false, visiting: false }, refused = new WeakSet<object>();
   try {
     await ctx.route("**/*", (r) => {
       const q = r.request();
-      return allowed(q.method(), q.resourceType() === "document", q.url(), home) && !signsOut(q.resourceType(), q.url()) ? r.continue() : r.abort();
+      if (allowed(q.method(), q.resourceType() === "document", q.url(), home) && !signsOut(q.resourceType(), q.url())) return r.continue();
+      refused.add(q);
+      // A beacon is a report to the owner; the page does not wait for its answer.
+      if (q.method() !== "GET" && q.method() !== "HEAD" && q.resourceType() !== "ping" && !COUNTER.test(new URL(q.url()).pathname) && sameSite(q.url(), home)) log.refused = true;
+      return r.abort();
     });
     // The filter above does not see sockets, and a socket can write.
-    await ctx.routeWebSocket(/.*/, (ws) => ws.close());
+    await ctx.routeWebSocket(/.*/, (ws) => { if (sameSite(ws.url(), home) && !RELOADER.test(ws.url())) log.socket = true; return ws.close(); });
+    await ctx.addInitScript(countCalls);
     // Seeded randomness: the same walk has to reach the same screens at every size.
     await ctx.addInitScript(() => {
       Reflect.deleteProperty(window, "SharedWorker");
+      // Blocked, it would resolve to nothing, and pages stumble over that. A refusal is what they know from private windows.
+      if (navigator.serviceWorker) Object.defineProperty(navigator.serviceWorker, "register", { value: () => Promise.reject(new DOMException("service worker refused by squint", "SecurityError")), configurable: false, writable: false });
       let s = 42;
       const next = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
       Math.random = next;
@@ -95,7 +115,15 @@ export async function open(browser: Browser, size: Size, home: string, dpr = siz
       for (const t of ["pointerdown", "touchstart", "click"]) addEventListener(t, () => { s = 42 + ++presses * 7919; }, true);
     });
     const page = await ctx.newPage();
+    logs.set(page, log);
     const busy = new Set<object>();
+    const fault = (f: Fault | null) => { if (f) log.faults.push(f); };
+    page.on("pageerror", (e) => fault(codeFault(e, log.refused || log.socket)));
+    page.on("response", (r) => {
+      // An address the walk made up may well be missing.
+      if (r.status() >= 400 && !(log.visiting && r.request().resourceType() === "document")) fault(loadFault(r.request(), r.status(), "", home, log.refused));
+    });
+    page.on("requestfailed", (q) => { if (!refused.has(q)) fault(loadFault(q, 0, q.failure()?.errorText ?? "", home, log.refused)); });
     inFlight.set(page, busy);
     page.on("request", (r) => { if (!["media", "eventsource", "websocket", "ping"].includes(r.resourceType())) busy.add(r); });
     page.on("requestfinished", (r) => busy.delete(r));
@@ -110,7 +138,9 @@ export async function open(browser: Browser, size: Size, home: string, dpr = siz
 
 /** An error page must never pass for the site: photographed, it would look like a clean result. */
 async function visit(page: Page, url: string): Promise<void> {
-  const res = await page.goto(url, { waitUntil: "load", timeout: 25_000 });
+  const log = logs.get(page)!;
+  log.visiting = true;
+  const res = await page.goto(url, { waitUntil: "load", timeout: 25_000 }).finally(() => { log.visiting = false; });
   if (!res?.ok()) throw new Error(`${url} answered ${res?.status() ?? "nothing"}`);
   if (new URL(page.url()).host !== new URL(url).host) throw new Error(`${url} leads to another host, ${new URL(page.url()).host}; start there instead`);
 }
@@ -152,20 +182,21 @@ async function hold(page: Page, at: { x: number; y: number }, seconds: number): 
   } finally { await cdp.detach(); }
 }
 
-/** Share of the picture that differs between two photos of the same size, 0 to 1. */
-export async function difference(blank: Page, a: Buffer, b: Buffer): Promise<number> {
-  return blank.evaluate(async (files) => {
+/** Share of the picture that differs between two photos of the same size, 0 to 1. `except`: a place to leave out, in pixels of the photo. */
+export async function difference(blank: Page, a: Buffer, b: Buffer, except?: Box): Promise<number> {
+  return blank.evaluate(async ({ files, except: x }) => {
     const [p, q] = await Promise.all(files.map(async (f) => {
       const i = await createImageBitmap(await (await fetch(`data:image/png;base64,${f}`)).blob());
       const c = new OffscreenCanvas(i.width, i.height).getContext("2d")!;
       c.drawImage(i, 0, 0);
+      if (x) c.clearRect(x.x, x.y, x.w, x.h);
       return c.getImageData(0, 0, i.width, i.height).data;
     }));
     if (p!.length !== q!.length) return 1;
     let n = 0;
     for (let i = 0; i < p!.length; i += 4) if (Math.abs(p![i]! - q![i]!) + Math.abs(p![i + 1]! - q![i + 1]!) + Math.abs(p![i + 2]! - q![i + 2]!) > 60) n++;
     return n / (p!.length / 4);
-  }, [a.toString("base64"), b.toString("base64")]);
+  }, { files: [a.toString("base64"), b.toString("base64")], except });
 }
 
 export async function perform(page: Page, act: Act, home: string): Promise<Settled> {

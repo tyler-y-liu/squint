@@ -56,9 +56,10 @@ export type Finding = {
   scrollY: number;
   /** CSS pixels on the screen. */
   box: Box;
-  source: "look" | "replay";
+  /** press: a control that did nothing. browser: an error the browser reported. */
+  source: "look" | "replay" | "press" | "browser";
   verdict?: "real" | "not-real" | "unchecked";
   reason?: string;
   /** Relative to the run folder, so a run can be moved. */
-  images?: { target: string; crop: string; ref: string | null };
+  images?: { target: string; crop: string; ref: string | null; after?: string };
 };

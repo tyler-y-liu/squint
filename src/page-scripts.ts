@@ -131,3 +131,87 @@ export const pendingImages = ({ W, H }: { W: number; H: number }): number => [..
   const r = i.getBoundingClientRect();
   return !i.complete && r.width > 0 && r.bottom > 0 && r.top < H && r.right > 0 && r.left < W;
 }).length;
+
+type Watched = Window & { __squintCalls?: number; __squintTrace?: { pressed: boolean; did: number; calls: number; fields: string; stop: () => void }; __squintFields?: () => string };
+
+/** Runs before the page's own code: counts what a press can do without changing the page. */
+export function countCalls(): void {
+  const w = window as Watched;
+  w.__squintCalls = 0;
+  const count = (owner: object | undefined, ...names: string[]) => {
+    for (const name of names) {
+      const own = owner && Object.getOwnPropertyDescriptor(owner, name);
+      if (typeof own?.value !== "function" || !own.configurable) continue;
+      const real = own.value as (...a: unknown[]) => unknown;
+      Object.defineProperty(owner, name, { ...own, value(this: unknown, ...a: unknown[]) { w.__squintCalls!++; return real.apply(this, a); } });
+    }
+  };
+  count(HTMLMediaElement.prototype, "play", "pause");
+  count(window.AudioScheduledSourceNode?.prototype, "start", "stop");
+  count(window.AudioBufferSourceNode?.prototype, "start");
+  count(window.SpeechSynthesis?.prototype, "speak", "cancel");
+  count(Storage.prototype, "setItem", "removeItem", "clear");
+  count(IDBObjectStore.prototype, "put", "add", "delete", "clear");
+  count(window.Clipboard?.prototype, "write", "writeText");
+  count(Navigator.prototype, "share", "vibrate");
+  count(Element.prototype, "requestFullscreen");
+  count(window, "open", "print");
+  const cookie = Object.getOwnPropertyDescriptor(Document.prototype, "cookie");
+  if (cookie?.set && cookie.configurable) Object.defineProperty(Document.prototype, "cookie", { ...cookie, set(this: Document, v: string) { w.__squintCalls!++; cookie.set!.call(this, v); } });
+  // Code that fills in a field or ticks a box leaves no trace in the document.
+  w.__squintFields = () => [...document.querySelectorAll<HTMLInputElement>("input,textarea,select")].map((f) => `${f.value}|${f.checked}`).join("\n");
+}
+
+/** The control marked by markControl. Null when a press on it is not expected to do anything. */
+export function describePressed(): { box: { x: number; y: number; w: number; h: number }; drawn: boolean } | null {
+  const e = document.querySelector("[data-squint]");
+  if (!e) return null;
+  const on = (a: string) => ![null, "false"].includes(e.getAttribute(a));
+  if (["aria-selected", "aria-current", "aria-checked", "aria-disabled"].some(on)) return null;
+  // Mail and phone links open another program.
+  if (e instanceof HTMLAnchorElement && !/^(https?|javascript):$/.test(e.protocol)) return null;
+  const r = e.getBoundingClientRect(), x = Math.max(0, r.left - 12), y = Math.max(0, r.top - 12);
+  return {
+    box: { x, y, w: Math.max(4, Math.min(innerWidth, r.right + 12) - x), h: Math.max(4, Math.min(innerHeight, r.bottom + 12) - y) },
+    drawn: [...document.querySelectorAll("canvas,video,iframe")].some((c) => { const b = c.getBoundingClientRect(); return b.width * b.height > 2000; }),
+  };
+}
+
+/** Watches the page. What changes before the press goes on by itself, so the same place changing afterwards says nothing. */
+export function startTrace(): void {
+  const w = window as Watched, idle = new Map<Node, Set<string>>();
+  w.__squintTrace?.stop();
+  const trace = { pressed: false, did: 0, calls: 0, fields: "", stop: () => {} };
+  const take = (list: MutationRecord[]) => {
+    for (const m of list) {
+      if (m.attributeName === "data-squint" || [...m.addedNodes, ...m.removedNodes].some((n) => (n as Element).id === "squint-outline")) continue;
+      const what = m.type + (m.attributeName ?? ""), known = idle.get(m.target);
+      if (trace.pressed) { if (!known?.has(what)) trace.did++; }
+      else if (known) known.add(what);
+      else idle.set(m.target, new Set([what]));
+    }
+  };
+  const eye = new MutationObserver(take);
+  // Changes inside a web component do not reach the document's observer.
+  const watch = (root: Document | ShadowRoot) => {
+    eye.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+    for (const e of root.querySelectorAll("*")) if (e.shadowRoot) watch(e.shadowRoot);
+  };
+  watch(document);
+  // Some menus open as soon as the finger or the mouse arrives, before the press itself.
+  const down = (e: Event) => { if (trace.pressed || (e.type === "pointerover" && !(e.target as Element).closest?.("[data-squint]"))) return; take(eye.takeRecords()); trace.pressed = true; trace.calls = w.__squintCalls ?? 0; trace.fields = w.__squintFields?.() ?? ""; };
+  const answer = (e: Event) => { if (trace.pressed && (e.type !== "focusin" || (e.target as Element).matches?.("input,textarea,select,[contenteditable]"))) trace.did++; };
+  const kinds = ["scroll", "input", "change", "focusin"];
+  for (const k of ["pointerover", "pointerdown"]) addEventListener(k, down, true);
+  for (const k of kinds) addEventListener(k, answer, true);
+  trace.stop = () => { eye.disconnect(); for (const k of ["pointerover", "pointerdown"]) removeEventListener(k, down, true); for (const k of kinds) removeEventListener(k, answer, true); };
+  w.__squintTrace = trace;
+}
+
+/** Null when the page was replaced by another one, which is an answer too. */
+export function readTrace(): { pressed: boolean; did: number } | null {
+  const w = window as Watched, trace = w.__squintTrace;
+  if (!trace) return null;
+  trace.stop();
+  return { pressed: trace.pressed, did: trace.did + (w.__squintCalls ?? 0) - trace.calls + (trace.fields === (w.__squintFields?.() ?? "") ? 0 : 1) };
+}

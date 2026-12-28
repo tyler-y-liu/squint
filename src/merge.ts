@@ -25,7 +25,7 @@ function issue(title: string, findings: Finding[]): Issue {
 export async function merge(findings: Finding[]): Promise<Issue[]> {
   if (findings.length < 2) return assemble(findings, []);
   const { groups } = await ask<{ groups: { title: string; ids: string[] }[] }>({
-    system: "Group layout bug reports from one website that one code fix would most likely solve. Keep different causes apart. Use every id exactly once.",
+    system: "Group bug reports from one website that one code fix would most likely solve. A picture seen to be missing and the browser saying that this picture does not load are one bug. Keep different causes apart. Use every id exactly once.",
     parts: [{ text: findings.map((f) => `${f.id} [${f.size}, ${f.screen}] ${f.title}. ${f.reason ?? f.detail}`).join("\n") }],
     schema: { type: "object", properties: { groups: { type: "array", items: { type: "object", properties: {
       title: { type: "string", description: t("Plain English, under 70 characters", "Plain simplified Chinese, under 30 characters") }, ids: { type: "array", items: { type: "string" } } }, required: ["title", "ids"] } } }, required: ["groups"] },

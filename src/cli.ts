@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import { access, launch, login } from "./browser.ts";
 import { confirm } from "./confirm.ts";
 import { explore } from "./explore.ts";
+import { sortFaults } from "./faults.ts";
 import { LOCALE, output, quote, t, type Lang } from "./lang.ts";
 import { droppedBelow, look } from "./look.ts";
 import { assemble, merge, type Issue } from "./merge.ts";
@@ -110,9 +111,12 @@ async function run(site: string, url: string, out: string): Promise<number> {
     const { ref, targets, left } = plan(walk.sideways, sizes);
     if (left.length) gap(t(`sizes left out by --sizes: ${left.join(", ")}`, `用 --sizes 跳过的尺寸：${left.join("、")}`));
     if (walk.sideways) gap(t("the site asks to be held sideways, so only sideways sizes were looked at", "一打开就要求横着用，所以只看横屏尺寸"));
-    const replays = await pool([ref, ...targets], 3, async (size) => ({ size, ...(await replay(browser, walk, size, dir)) }),
+    const replays = await pool([ref, ...targets], 3, async (size) => ({ size, ...(await replay(browser, walk, size, dir, size === ref)) }),
       (s, e) => { complete = false; gap(t(`size ${s.name} could not be walked: ${e}`, `${s.name} 尺寸没走成：${e}`)); });
     for (const p of replays) if (p.stoppedAt) gap(t(`size ${p.size.name} lost the way (${p.stoppedAt}); ${p.missed ? `screens not photographed: ${p.missed}` : "found it again later"}`, `${p.size.name} 尺寸走到一半断了（${p.stoppedAt}），${p.missed ? `有 ${p.missed} 个画面没拍` : "后来接上了"}`));
+    const { sure, unsure } = sortFaults(site, replays.map((p) => ({ size: p.size.name, faults: p.faults })), (n) => walk.stops[n]?.screen ?? "");
+    unsure.forEach(gap);
+    for (const p of replays) for (const o of p.ours) gap(t(`did nothing when pressed, but squint had refused to let the site save or connect, which may be why: ${o}`, `按了没反应，但 squint 之前拦过这个站的保存或连接，可能是这个原因：${o}`));
     const refs = replays.find((p) => p.size === ref)?.shots ?? [];
     const shots = replays.flatMap((p) => p.shots);
     for (const s of shots) for (const g of s.gaps) gap(`${s.size}${t(" ", "")}${quote(s.screen)}${t(": ", "")}${g}`);
@@ -125,9 +129,9 @@ async function run(site: string, url: string, out: string): Promise<number> {
     r.inspected = seen.length;
     // If a control cannot be pressed on the reference device either, the replay broke, not the layout.
     const refBlocked = new Set(replays.find((p) => p.size === ref)?.blocked.map((b) => b.stop));
-    const found = [...seen.flat(), ...shots.flatMap((s) => droppedBelow(s, refOf(s))), ...replays.filter((p) => p.size !== ref).flatMap((p) => p.blocked).filter((b) => !refBlocked.has(b.stop))];
-    found.forEach((f, i) => (f.id = `${site}-${i + 1}`));
-    say(`${found.length} candidates`);
+    const found = [...seen.flat(), ...shots.flatMap((s) => droppedBelow(s, refOf(s))), ...replays.filter((p) => p.size !== ref).flatMap((p) => p.blocked).filter((b) => !refBlocked.has(b.stop)), ...replays.flatMap((p) => p.silent)];
+    [...found, ...sure.flat()].forEach((f, i) => (f.id = `${site}-${i + 1}`));
+    say(`${found.length} candidates${sure.length ? `, and ${sure.length} errors reported by the browser` : ""}`);
 
     const checked = (await pool([...Map.groupBy(found, (f) => f.size)], 3, ([name, list]) =>
       confirm(browser, walk, sizeOf(name), list, (stop) => shots.find((s) => s.size === name && s.stop === stop), (stop) => refOf({ size: name, stop }), dir, out,
@@ -138,7 +142,8 @@ async function run(site: string, url: string, out: string): Promise<number> {
     r.rejected = all.filter((f) => f.verdict === "not-real");
     r.unchecked = all.filter((f) => f.verdict === "unchecked");
     if (r.unchecked.length) complete = false;
-    const real = all.filter((f) => f.verdict === "real");
+    // A missing picture may have been seen by the reviewer as well as reported by the browser.
+    const real = [...all.filter((f) => f.verdict === "real"), ...sure.flat()];
     r.issues = await merge(real).catch((e) => { gap(t(`could not be grouped, so one problem may be listed several times: ${e}`, `没能归类，同一个毛病可能重复列出：${e}`)); return assemble(real, []); });
     r.failed = null;
   } catch (e) {

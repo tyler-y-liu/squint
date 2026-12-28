@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "type": "module",
   "license": "MIT",
-  "description": "Finds the layout mistakes your site has on screens you did not check.",
+  "description": "Finds the layout mistakes and dead buttons your site has on screens you did not check.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/tyler-y-liu/squint.git"

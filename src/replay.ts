@@ -1,30 +1,33 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Browser, Page } from "playwright-core";
-import { ActError, open, perform, photograph, scrollTo, type Settled } from "./browser.ts";
-import { t } from "./lang.ts";
+import { ActError, open, perform, photograph, scrollTo, takeFaults, type Settled } from "./browser.ts";
+import type { Seen } from "./faults.ts";
+import { quote, t } from "./lang.ts";
+import { watchPress } from "./press.ts";
 import type { Finding, Shot, Size, Stop, Walk } from "./types.ts";
 
-export type Replay = { shots: Shot[]; blocked: Finding[]; stoppedAt: string | null; missed: number };
+export type Replay = { shots: Shot[]; blocked: Finding[]; stoppedAt: string | null; missed: number; faults: Seen[]; silent: Finding[]; ours: string[] };
 
-type Travel = { at: (i: number, stop: Stop, state: Settled) => Promise<void>; broke?: (i: number, stop: Stop, e: unknown) => Promise<void> };
+type Travel = { at: (i: number, stop: Stop, state: Settled) => Promise<void>; broke?: (i: number, stop: Stop, e: unknown) => Promise<void>;
+  /** Stands around every action, which it has to carry out itself. */
+  around?: (i: number, stop: Stop, act: () => Promise<Settled>) => Promise<Settled> };
 
 /**
  * Repeats the walk in the walk's own rhythm. `at` is called on every stop that was really reached.
  * After a step that cannot be done the later ones are still tried: often only that one screen differs, a dialog that has closed by itself for one.
  */
-export async function travel(page: Page, walk: Walk, settled: Settled, { at, broke }: Travel): Promise<void> {
+export async function travel(page: Page, walk: Walk, settled: Settled, { at, broke, around = (_i, _s, act) => act() }: Travel): Promise<void> {
   let state = settled, lost = false;
   for (const [i, stop] of walk.stops.entries()) {
     const arrived = Date.now();
-    if (!lost) {
-      await at(i, stop, state);
-      await page.waitForTimeout(Math.max(0, (stop.pause ?? 0) - (Date.now() - arrived)));
-    }
-    if (!stop.next) continue;
-    try { state = await perform(page, stop.next, walk.url); lost = false; }
+    const played = async () => { if (!lost) await page.waitForTimeout(Math.max(0, (stop.pause ?? 0) - (Date.now() - arrived))); };
+    if (!lost) await at(i, stop, state);
+    const next = stop.next;
+    if (!next) { await played(); continue; }
+    try { state = await around(i, stop, async () => { await played(); return perform(page, next, walk.url); }); lost = false; }
     catch (e) {
-      if (stop.fails && (stop.next.do === "goto" || (e instanceof ActError && e.why === "left"))) { lost = false; continue; }
+      if (stop.fails && (next.do === "goto" || (e instanceof ActError && e.why === "left"))) { lost = false; continue; }
       if (!lost) await broke?.(i, stop, e);
       lost = true;
     }
@@ -32,14 +35,17 @@ export async function travel(page: Page, walk: Walk, settled: Settled, { at, bro
 }
 
 /** Follows the walk at one size and photographs each captured stop. */
-export async function replay(browser: Browser, walk: Walk, size: Size, dir: string): Promise<Replay> {
+export async function replay(browser: Browser, walk: Walk, size: Size, dir: string, watch = false): Promise<Replay> {
   mkdirSync(dir, { recursive: true });
   const { ctx, page, settled } = await open(browser, size, walk.url);
-  const shots: Shot[] = [], blocked: Finding[] = [];
+  const shots: Shot[] = [], blocked: Finding[] = [], faults: Seen[] = [], silent: Finding[] = [], ours: string[] = [], tried = new Set<string>();
+  const blank = watch ? await browser.newPage() : null;
+  const collect = (stop: number) => faults.push(...takeFaults(page).map((f) => ({ ...f, stop })));
   let stoppedAt: string | null = null;
   try {
     await travel(page, walk, settled, {
       at: async (i, stop, state) => {
+        collect(i);
         if (!stop.capture) return;
         const { tiles, gaps } = await photograph(page, join(dir, `${walk.site}-${size.name}-${i}`));
         shots.push({ site: walk.site, size: size.name, stop: i, screen: stop.screen, tiles, gaps: state === "loading" ? [t("photographed while still loading", "还在加载就拍了"), ...gaps] : gaps });
@@ -49,9 +55,23 @@ export async function replay(browser: Browser, walk: Walk, size: Size, dir: stri
         // "missing" usually means the page showed different content, which says nothing about layout.
         if (e instanceof ActError && (e.why === "hidden" || e.why === "unclickable")) blocked.push(await blockedFinding(page, walk, size, i, e, dir));
       },
+      around: blank ? async (i, stop, act) => {
+        const next = stop.next!, r = await watchPress(page, next, blank, act);
+        if (!r.silent || next.do !== "click") return r.state;
+        const name = next.el.name || next.el.tag, key = `${stop.screen}|${next.el.tag}|${next.el.name}|${next.el.nth}`;
+        if (tried.has(key)) return r.state;
+        tried.add(key);
+        if (r.ours) ours.push(`${quote(name)}${t(" on ", "，画面：")}${stop.screen}`);
+        else silent.push({
+          id: "", site: walk.site, size: size.name, stop: i, screen: stop.screen, source: "press", severity: "blocks", box: r.silent, scrollY: 0,
+          title: t(`${quote(name)} does nothing when pressed`, `按${quote(name)}没反应`), detail: t("After the press nothing changed on the page, no sound was started, and nothing was requested, stored or opened.", "按下之后页面没变、没出声，也没有请求、保存或打开任何东西。"),
+        });
+        return r.state;
+      } : undefined,
     });
-  } finally { await ctx.close(); }
-  return { shots, blocked, stoppedAt, missed: walk.stops.filter((s) => s.capture).length - shots.length };
+    collect(walk.stops.length - 1);
+  } finally { await ctx.close(); await blank?.close(); }
+  return { shots, blocked, faults, silent, ours, stoppedAt, missed: walk.stops.filter((s) => s.capture).length - shots.length };
 }
 
 async function blockedFinding(page: Page, walk: Walk, size: Size, i: number, e: ActError, dir: string): Promise<Finding> {

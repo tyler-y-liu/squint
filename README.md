@@ -4,6 +4,8 @@ Finds the layout mistakes your site has on screens you did not check: a button p
 
 squint opens your site in a real browser, walks through it like a visitor, repeats the same walk at six screen sizes, and has Claude look at every photo. Each report then gets a second look in a fresh session, by a reviewer told to prove it wrong. What survives goes into one HTML page with the place outlined in red.
 
+On the way it also notices things that are broken: a button that does nothing when pressed, a link to a missing page, a file that does not load, an error in the page's code.
+
 ```
 $ npx github:tyler-y-liu/squint run tea=http://127.0.0.1:8931/ --steps 8
 [tea 35s] walked 4 screens: Tea picker / Brewing timer / Enjoy result / About
@@ -87,7 +89,22 @@ It is built not to change anything. Every request other than GET and HEAD is ref
 
 The photos are sent to Claude, or to the service you chose, so do not point it at pages you may not share.
 
+## Broken things
+
+- **A button or link that does nothing.** On the ordinary phone every press is watched for any answer at all: a change on the page, a sound, a request, something stored or opened. If there is none, squint presses again in a new session, and the second reviewer decides whether a visitor would have expected something.
+- **Errors the browser reports:** links to pages that answer 404 or 500, pictures, scripts, styles, fonts and sounds that do not load, and uncaught errors in the page's code. No model is asked. An error is listed when it came up at two sizes or more; one seen once is mentioned under "Not covered".
+
+What it cannot tell you:
+
+- Whether a button does the *right* thing. If anything at all happens, squint takes it for an answer.
+- Anything about controls drawn in a canvas. They are found by eye, so a miss would look like a dead button.
+- Whether squint itself was the reason. It refuses to let the site save, so a silent button or a code error after a refused save is mentioned under "Not covered" and not counted.
+
+I tried the dead-button check on four of my own sites by switching off one button at a time. It noticed 14 of 15; the one it missed was covered by a voice that started speaking on its own. With nothing switched off, it reported none. That is the first look only, on sites it was developed against.
+
 ## How accurate is it?
+
+This part is about layout mistakes.
 
 I tested it on 16 layout mistakes that had been fixed in my own websites. For each one squint followed the same fixed walk through the version before the fix and the version after it.
 
