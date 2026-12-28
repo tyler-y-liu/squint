@@ -84,7 +84,7 @@ async function signedOut(page: Page, home: string): Promise<boolean> {
 const COUNTER = /\b(track|tracking|telemetry|metrics?|collect|beacon|funnel|events?|logs?|sentry|rum)\b|analytics/i;
 /** Development servers use a socket to reload the page after an edit. The site itself does not need it. */
 const RELOADER = /webpack-hmr|__webpack|livereload|^wss?:\/\/[^/]+\/\?token=/;
-const inFlight = new WeakMap<Page, Set<object>>();
+const inFlight = new WeakMap<Page, Map<Request, "asked" | "answering">>();
 type Log = { faults: Fault[]; embeds: Set<string>; refused: boolean; socket: boolean; visiting: boolean; touch: boolean;
   /** How often a missing control was looked for under another name. */
   asked: number };
@@ -150,7 +150,7 @@ export async function open(browser: Browser, size: Size, home: string, dpr = siz
     const page = await ctx.newPage();
     logs.set(page, log);
     sizeNames.set(page, size.name);
-    const busy = new Set<object>();
+    const busy = new Map<Request, "asked" | "answering">();
     const fault = (f: Fault | null) => { if (f) log.faults.push(f); };
     page.on("pageerror", (e) => fault(codeFault(e, log.refused || log.socket)));
     page.on("response", (r) => {
@@ -159,7 +159,8 @@ export async function open(browser: Browser, size: Size, home: string, dpr = siz
     });
     page.on("requestfailed", (q) => { if (!refused.has(q)) fault(loadFault(q, 0, q.failure()?.errorText ?? "", home, log.refused)); });
     inFlight.set(page, busy);
-    page.on("request", (r) => { if (!["media", "eventsource", "websocket", "ping"].includes(r.resourceType())) busy.add(r); });
+    page.on("request", (r) => { if (!["media", "eventsource", "websocket", "ping"].includes(r.resourceType())) busy.set(r, "asked"); });
+    page.on("response", (r) => { if (busy.has(r.request())) busy.set(r.request(), "answering"); });
     page.on("requestfinished", (r) => busy.delete(r));
     page.on("requestfailed", (r) => busy.delete(r));
     page.on("dialog", (d) => void d.dismiss().catch(() => {}));
@@ -185,10 +186,16 @@ export type Settled = "still" | "moving" | "loading";
 export async function settle(page: Page, maxLoad = 8000, maxMove = 2800): Promise<Settled> {
   await page.waitForTimeout(500);
   const loadEnd = Date.now() + maxLoad;
+  const busy = inFlight.get(page), pictures = async () => page.evaluate(pendingImages, await view(page));
   let quiet = 0;
   while (quiet < 2 && Date.now() < loadEnd) {
-    quiet = !inFlight.get(page)?.size && !(await page.evaluate(pendingImages, await view(page))) ? quiet + 1 : 0;
+    quiet = !busy?.size && !(await pictures()) ? quiet + 1 : 0;
     await page.waitForTimeout(150);
+  }
+  // An answer that began and never ends is a live feed. Waited for each time, it would pass every screen off as unfinished.
+  if (quiet < 2 && busy) {
+    for (const [q, state] of busy) if (state === "answering" && ["fetch", "xhr"].includes(q.resourceType())) busy.delete(q);
+    if (!busy.size && !(await pictures())) quiet = 2;
   }
   let last = "";
   for (const end = Date.now() + maxMove; Date.now() < end; ) {

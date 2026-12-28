@@ -34,17 +34,18 @@ before(async () => {
     "/level": `<h1>menu</h1><button onclick="this.remove();document.querySelector('h1').textContent='level'">start</button>`,
     "/late": `<body style="margin:0"><div id=b style="position:fixed;left:100px;top:100px;width:80px;height:80px"></div><script>setTimeout(()=>{b.onclick=()=>document.title='hit';b.style.background='#c00'},2500)</script>`,
     "/menu": `<meta charset="utf-8"><h1>menu</h1><button>Search</button><button onclick="document.querySelector('h1').textContent='open'">All pages</button>`,
+    "/live": `<h1>one</h1><button onclick="document.body.style.background=document.body.style.background?'#0c0':'#c00'">next</button><script>fetch("/feed").then(r=>r.text())</script>`,
     "/text": `<style>html{-webkit-text-size-adjust:100%}</style><p style="margin:0">${"some words ".repeat(80)}</p><script>document.adoptedStyleSheets=[new CSSStyleSheet()]</script>`,
     "/pedal": `<body style="margin:0;height:100vh"><script>let t;ontouchstart=()=>t=Date.now();ontouchend=()=>document.title=Date.now()-t>1500?'drove':'nothing'</script>`,
   };
-  site = createServer((q, res) => pages[q.url!]
+  site = createServer((q, res) => q.url === "/feed" ? void res.write("hello") : pages[q.url!]
     ? void res.setHeader("content-type", "text/html").end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">${pages[q.url!]}`)
     : void res.writeHead(404).end());
   await new Promise<void>((r) => site.listen(0, "127.0.0.1", r));
   home = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
   browser = await launch();
 });
-after(async () => { await browser.close(); site.close(); });
+after(async () => { await browser.close(); site.closeAllConnections(); site.close(); });
 
 /** The headline at every stop when the walk is repeated. */
 async function repeat(walk: Walk): Promise<string[]> {
@@ -143,4 +144,10 @@ test("large text and dark mode reach the page, even one that forbids its text to
   const [plain, big, dark] = [await look("ref"), await look("bigtext"), await look("dark")];
   assert.ok(big[0] > plain[0] * 1.2, `${plain[0]} ${big[0]}`);
   assert.deepEqual([plain[1], dark[1]], [false, true]);
+});
+
+test("a site with a live feed that never ends is photographed beyond its first screen", async () => {
+  model(0, step(0), step(0), { screen: "x", turn: false, do: "done" });
+  const walk = await explore(browser, "s", `${home}/live`, 3, dir);
+  assert.deepEqual(walk.stops.map((s) => s.capture), [true, true, true]);
 });
