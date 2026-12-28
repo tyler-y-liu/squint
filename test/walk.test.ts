@@ -36,6 +36,7 @@ before(async () => {
     "/menu": `<meta charset="utf-8"><h1>menu</h1><button>Search</button><button onclick="document.querySelector('h1').textContent='open'">All pages</button>`,
     "/live": `<h1>one</h1><button onclick="document.body.style.background=document.body.style.background?'#0c0':'#c00'">next</button><script>fetch("/feed").then(r=>r.text())</script>`,
     "/text": `<style>html{-webkit-text-size-adjust:100%}</style><p style="margin:0">${"some words ".repeat(80)}</p><script>document.adoptedStyleSheets=[new CSSStyleSheet()]</script>`,
+    "/many": `<h1>list</h1><button onclick="document.body.innerHTML='<h1>end</h1><button>item 90</button>'">skip</button>${Array.from({ length: 90 }, (_, i) => `<button>item ${i + 1}</button>`).join(" ")}`,
     "/pedal": `<body style="margin:0;height:100vh"><script>let t;ontouchstart=()=>t=Date.now();ontouchend=()=>document.title=Date.now()-t>1500?'drove':'nothing'</script>`,
   };
   site = createServer((q, res) => q.url === "/feed" ? void res.write("hello") : pages[q.url!]
@@ -161,4 +162,14 @@ test("when the model gives up half-way, the screens reached by then are kept, an
   assert.match(walk.notes.join(), /broke off after 1 step,.*usage limit reached/);
   model(0, null);
   await assert.rejects(explore(browser, "s", `${home}/level`, 9, dir), /usage limit reached/);
+});
+
+test("on a screen with more controls than the walk is shown, the report says how many it was never offered", async () => {
+  model(0, step(0), { screen: "x", turn: false, do: "done" });
+  const said = (await explore(browser, "s", `${home}/many`, 3, dir)).notes.join("\n");
+  // 80 of 91 are shown, and one of the others turned up again on the next screen.
+  assert.match(said, /10 buttons or links .*no more than 80 .*“item 80”/);
+  assert.doesNotMatch(said, /no more than 80 .*“item 90”/);
+  model(0, { screen: "x", turn: false, do: "done" });
+  assert.doesNotMatch((await explore(browser, "s", `${home}/level`, 1, dir)).notes.join(), /more than 80/);
 });

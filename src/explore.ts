@@ -35,6 +35,8 @@ type Reply = { screen: string; turn: boolean; do: "click" | "tap" | "hold" | "wa
 export const CHANGED = 0.005;
 /** Steps to stay in what a goal opened: a game asks its question only after the first scene has played out. */
 const ROUND = 4;
+/** Controls of one screen that the model is shown. */
+const SHOWN = 80;
 /** A clock renames its button every second. Other numbers stay: level 2 is not level 1. */
 const plain = (name: string) => name.replace(/\d+:\d\d/g, "#");
 const kind = (screen: string) => screen.replace(/\d+/g, "#");
@@ -63,7 +65,7 @@ export async function explore(browser: Browser, site: string, url: string, steps
   mkdirSync(dir, { recursive: true });
   const { ctx, page } = await open(browser, plan(sideways).ref, url);
   const blank = await browser.newPage();
-  const taken: Buffer[] = [], offered = new Map<string, string>(), pressed = new Set<string>(), drawn = new Set<string>();
+  const taken: Buffer[] = [], offered = new Map<string, string>(), pressed = new Set<string>(), beyond = new Set<string>(), drawn = new Set<string>();
   let last: Buffer | null = null, goals: string[] = [];
   let opened: { name: string; step: number } | null = null;
   const stops: Stop[] = [];
@@ -79,7 +81,8 @@ export async function explore(browser: Browser, site: string, url: string, steps
       if (last && acted && (await difference(blank, last, photo)) < CHANGED) note = "Your last action changed nothing you can see. If you tapped a drawn button, hold it for 2 seconds instead; otherwise do something else.";
       last = photo;
       const start = Date.now();
-      const list = (await controls(page)).slice(0, 80);
+      const all = await controls(page), list = all.slice(0, SHOWN);
+      for (const c of all.slice(SHOWN)) if (c.name) beyond.add(plain(c.name));
       if (i === Math.floor(steps / 2) || i === Math.floor(steps * 3 / 4)) goals = await chooseGoals([...offered].filter(([n]) => !pressed.has(n)).slice(0, 120), history).catch(() => goals);
       const left = goals.filter((n) => !pressed.has(n));
       const playing: string = opened && i - opened.step <= ROUND ? opened.name : "";
@@ -141,10 +144,10 @@ export async function explore(browser: Browser, site: string, url: string, steps
   } finally { await blank.close(); await ctx.close(); }
   const captured = stops.filter((s) => s.capture).length;
   if (captured < 3) notes.push(t(`only ${count(captured, "screen")} reached; nothing beyond was looked at`, `只走到 ${captured} 个画面，后面的内容没看`));
+  const names = (list: string[]) => list.slice(0, 12).map((n) => quote(n.slice(0, output.lang === "zh" ? 14 : 30))).join(t(", ", "")) + (list.length > 12 ? "…" : "");
   const missed = [...offered.keys()].filter((n) => !pressed.has(n) && !drawn.has(n));
-  if (missed.length) {
-    const names = missed.slice(0, 12).map((n) => quote(n.slice(0, output.lang === "zh" ? 14 : 30))).join(t(", ", "")) + (missed.length > 12 ? "…" : "");
-    notes.push(t(`${count(missed.length, "button or link", "buttons or links")} never pressed, so what they open was not looked at: ${names}`, `有 ${missed.length} 个按钮或链接没按过，后面的画面没看：${names}`));
-  }
+  if (missed.length) notes.push(t(`${count(missed.length, "button or link", "buttons or links")} never pressed, so what they open was not looked at: ${names(missed)}`, `有 ${missed.length} 个按钮或链接没按过，后面的画面没看：${names(missed)}`));
+  const left = [...beyond].filter((n) => !offered.has(n) && !pressed.has(n));
+  if (left.length) notes.push(t(`${count(left.length, "button or link", "buttons or links")} could not even be chosen, because the walk is shown no more than ${SHOWN} on a screen: ${names(left)}`, `有些画面的按钮和链接超过 ${SHOWN} 个，多出来的 ${left.length} 个没法选，后面的画面没看：${names(left)}`));
   return { site, url, sideways, stops, notes, locale: output.locale, lang: output.lang, cut };
 }
