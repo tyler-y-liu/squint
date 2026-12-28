@@ -122,3 +122,12 @@ test("an @ in the path of an ordinary address is no password", async () => {
     assert.match(r.out, /missing\.json does not exist/);
   }));
 });
+
+test("a site that leads to another host asking for a password does not have the password sent there", async () => {
+  const moved = await listen((_, res) => res.writeHead(302, { location: `http://127.0.0.1:${other.port}/in` }).end()), out = join(dir, "moved");
+  const r = await squint(["run", `m=http://127.0.0.1:${moved.port}/`, "--out", out]);
+  moved.s.close();
+  assert.equal(r.code, 1);
+  assert.match(r.out, new RegExp(`leads to another host, 127\\.0\\.0\\.1:${other.port}`));
+  assert.doesNotMatch(r.out, /user:password@/);
+});

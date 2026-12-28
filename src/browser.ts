@@ -193,14 +193,15 @@ async function visit(page: Page, url: string): Promise<void> {
   const stays = url.includes("#") && bare(page.url()) === bare(url);
   log.visiting = true;
   const res = await page.goto(url, { waitUntil: "load", timeout: 25_000 }).finally(() => { log.visiting = false; });
-  if (!res?.ok() && !(stays && !res)) throw new Error(`${url} answered ${res?.status() ?? "nothing"}${res?.status() === 401 ? await whyRefused(res) : ""}`);
+  if (!res?.ok() && !(stays && !res)) throw new Error(`${url} answered ${res?.status() ?? "nothing"}${res?.status() === 401 ? await whyRefused(res, url) : ""}`);
   if (new URL(page.url()).host !== new URL(url).host) throw new Error(`${url} leads to another host, ${new URL(page.url()).host}; start there instead`);
 }
 
 /** Only for the password that the browser itself would ask for in a window of its own. */
-async function whyRefused(res: Response): Promise<string> {
+async function whyRefused(res: Response, asked: string): Promise<string> {
   if (!/^(basic|digest)\b/im.test((await res.headerValue("www-authenticate")) ?? "")) return "";
   const { origin, protocol, host } = new URL(res.url());
+  if (host !== new URL(asked).host) return `: it leads to another host, ${host}, which asks for a password. squint stays on the host it was given`;
   if (access.login?.origin === origin) return " and did not accept the user name and password given";
   return `: ${origin} asks for a user name and password. Give them in the address: <name>=${protocol}//user:password@${host}/`;
 }
