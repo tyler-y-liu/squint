@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { webkit } from "playwright-core";
@@ -33,6 +35,17 @@ test("an old problem on a screen that was not reached is unclear, never fixed", 
   await squint(["recheck", file, "--out", out]);
   const { since } = JSON.parse(readFileSync(join(out, "m.json"), "utf8")) as SiteRun;
   assert.deepEqual([since!.fixed.length, since!.unclear.length], [0, 2]);
+});
+
+test("an error the browser reports can be accepted by its address, and only that one", async () => {
+  const page = (q: { url?: string }, res: ServerResponse) => { if (q.url === "/broken") { res.end(`<h1>hi</h1><img src="/old.png"><img src="/new.png">`); } else if (q.url!.endsWith(".png")) res.writeHead(404).end(); };
+  const site = createServer(page), file = join(dir, "accept.txt");
+  await new Promise<void>((r) => site.listen(0, "127.0.0.1", r));
+  writeFileSync(file, "/old.png is gone and that is fine");
+  const r = await run("accepting", "", `http://127.0.0.1:${(site.address() as AddressInfo).port}/broken`, "--sizes", "tiny", "--ignore", file);
+  site.close();
+  const about = (l: { about?: string }[]) => [...new Set(l.map((f) => f.about).filter(Boolean))];
+  assert.deepEqual([about(r.json.issues.flatMap((i: { findings: object[] }) => i.findings)), about(r.json.rejected)], [["/new.png"], ["/old.png"]]);
 });
 
 test("--fail-on turns problems into an exit code of their own, and only bad enough ones", async () => {

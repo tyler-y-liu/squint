@@ -8,13 +8,15 @@ import type { Act, Desc } from "./types.ts";
 
 type Tap = Extract<Act, { what: string }>;
 type Point = { x: number; y: number };
+/** Large text and Safari are as wide and high as the ordinary phone, but nothing sits where it does there. */
+export const sizeNames = new WeakMap<Page, string>();
 // The second look repeats the walk; asking again could press something else.
 const known = new WeakMap<Tap, Map<string, { at: Point; ms: number }>>();
 let dir = "", n = 0;
 
 /** Finds a drawn control by eye, and waits for one that comes a little later. Returns null when it is not on the screen. */
 export async function locate(page: Page, act: Tap): Promise<Point | null> {
-  const { width, height } = page.viewportSize()!, key = `${width}x${height}`;
+  const { width, height } = page.viewportSize()!, key = sizeNames.get(page) ?? `${width}x${height}`;
   const seen = known.get(act) ?? new Map<string, { at: Point; ms: number }>();
   known.set(act, seen);
   const before = seen.get(key);
@@ -50,7 +52,7 @@ const names = new WeakMap<Desc, Map<string, Desc | null>>();
 
 /** The control the walk pressed, on a screen that calls it something else. Null when it is not there, which is common. */
 export async function renamed(page: Page, act: { do: "click" | "fill"; el: Desc }, list: Listed[]): Promise<Desc | null> {
-  const { width, height } = page.viewportSize()!, key = `${width}x${height}`;
+  const { width, height } = page.viewportSize()!, key = sizeNames.get(page) ?? `${width}x${height}`;
   const known = names.get(act.el) ?? new Map<string, Desc | null>();
   names.set(act.el, known);
   if (known.has(key)) return known.get(key)!;

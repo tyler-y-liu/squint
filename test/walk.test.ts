@@ -34,7 +34,7 @@ before(async () => {
     "/level": `<h1>menu</h1><button onclick="this.remove();document.querySelector('h1').textContent='level'">start</button>`,
     "/late": `<body style="margin:0"><div id=b style="position:fixed;left:100px;top:100px;width:80px;height:80px"></div><script>setTimeout(()=>{b.onclick=()=>document.title='hit';b.style.background='#c00'},2500)</script>`,
     "/menu": `<meta charset="utf-8"><h1>menu</h1><button>Search</button><button onclick="document.querySelector('h1').textContent='open'">All pages</button>`,
-    "/text": `<style>html{-webkit-text-size-adjust:100%}</style><p style="margin:0">${"some words ".repeat(80)}</p>`,
+    "/text": `<style>html{-webkit-text-size-adjust:100%}</style><p style="margin:0">${"some words ".repeat(80)}</p><script>document.adoptedStyleSheets=[new CSSStyleSheet()]</script>`,
     "/pedal": `<body style="margin:0;height:100vh"><script>let t;ontouchstart=()=>t=Date.now();ontouchend=()=>document.title=Date.now()-t>1500?'drove':'nothing'</script>`,
   };
   site = createServer((q, res) => pages[q.url!]
@@ -109,6 +109,18 @@ test("a control with another name at this size is found once and pressed again o
   await assert.rejects(perform(page, act(), home), /missing/);
   assert.equal(await page.locator("h1").innerText(), "menu");
   await ctx.close();
+});
+
+test("a place found by eye on the ordinary phone is not used on another size that is just as large", async () => {
+  const act: Act = { do: "tap", what: "square" };
+  model(0, { visible: true, x: 10, y: 10 }, { visible: true, x: 140, y: 140 });
+  for (const [name, title] of [["ref", ""], ["bigtext", "hit"]] as const) {
+    const { ctx, page } = await open(browser, sizeOf(name), `${home}/late`);
+    await page.waitForTimeout(2600);
+    await perform(page, act, home);
+    assert.equal(await page.title(), title, name);
+    await ctx.close();
+  }
 });
 
 test("a computer has a mouse instead of a finger", async () => {

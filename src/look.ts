@@ -81,6 +81,6 @@ export function droppedBelow(shot: Shot, ref: Shot | undefined): Finding[] {
   return [{
     id: "", site: shot.site, size: shot.size, stop: shot.stop, screen: shot.screen, source: "replay", severity: "ugly",
     title: t(`Button pushed below the screen: ${names}`, `按钮掉到屏幕外：${names}`), detail: t(`An ordinary phone shows ${names} at once; at this size it only appears after scrolling down.`, `普通手机上一打开就看得见的${names}，在这个尺寸要往下滑才见到。`),
-    scrollY: shot.tiles[0]!.scrollY, box: { x: 0, y: size.height - 48, w: size.width, h: 48 },
+    scrollY: shot.tiles[0]!.scrollY, below: true, box: { x: 0, y: size.height - 48, w: size.width, h: 48 },
   }];
 }

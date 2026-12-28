@@ -67,6 +67,10 @@ export type Finding = {
   /** CSS pixels on the screen. */
   box: Box;
   /** press: a control that did nothing. browser: an error the browser reported. */
+  /** The box is only the lower edge of the screen: what the report is about lies below it. */
+  below?: true;
+  /** browser: the address or the message, as it is. */
+  about?: string;
   source: "look" | "replay" | "press" | "browser";
   /** What to look for in the code. */
   element?: { selector: string; html: string };

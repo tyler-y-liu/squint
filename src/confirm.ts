@@ -15,7 +15,7 @@ import type { Act, Box, Finding, Shot, Size, Walk } from "./types.ts";
 
 /** What the owner of the site has said is on purpose, a line each. Set once from the command line. */
 export const accepted: string[] = [];
-const onPurpose = (): Part[] => accepted.length ? [{ text: `The owner of the site says that these are on purpose. A report about one of them is not real; say so in the reason:\n${accepted.map((a) => `- ${a}`).join("\n")}` }] : [];
+export const onPurpose = (): Part[] => accepted.length ? [{ text: `The owner of the site says that these are on purpose. A report about one of them is not real; say so in the reason:\n${accepted.map((a) => `- ${a}`).join("\n")}` }] : [];
 
 const SYSTEM = `Someone reported layout mistakes on a website. Try to show that each report is WRONG.
 You get fresh photos taken in a new session, several seconds apart, with the reported place outlined in red (the outline is not part of the site), and a sharper crop of it.
@@ -79,7 +79,7 @@ async function rephotograph(page: Page, group: Finding[], size: Size, dir: strin
   for (const [n, f] of group.entries()) {
     await scrollTo(page, f.scrollY);
     await page.waitForTimeout(300);
-    f.element = await page.evaluate(identify, f.box).catch(() => null) ?? undefined;
+    if (!f.below) f.element = await page.evaluate(identify, f.box).catch(() => null) ?? undefined;
     files[n]!.measured = await page.evaluate(floating, { box: f.box, W: size.width, H: size.height }).catch(() => []);
     writeFileSync(files[n]!.crop, await page.screenshot({ clip: cropRect(f.box, size.width, size.height) }));
     await outline(page, f.box);

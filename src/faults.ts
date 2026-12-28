@@ -75,7 +75,7 @@ export function sortFaults(site: string, visits: { size: string; faults: Seen[] 
   const sure: Finding[][] = [], unsure: string[] = [];
   for (const at of all.values()) {
     const seen = [...at], clean = seen.filter(([, f]) => !f.ours), { title } = words(seen[0]![1]);
-    if (clean.length > 1) sure.push(clean.map(([size, f]) => ({ id: "", site, size, stop: f.stop, screen: screen(f.stop), source: "browser", scrollY: 0, box: { x: 0, y: 0, w: 1, h: 1 }, verdict: "real", ...words(f) })));
+    if (clean.length > 1) sure.push(clean.map(([size, f]) => ({ id: "", site, size, stop: f.stop, screen: screen(f.stop), source: "browser", scrollY: 0, box: { x: 0, y: 0, w: 1, h: 1 }, verdict: "real", about: f.what, ...words(f) })));
     else if (clean.length === seen.length) unsure.push(t(`seen in only one visit (${seen[0]![0]}), so not counted: ${title}`, `只有一次访问（${seen[0]![0]}）见到，没算进去：${title}`));
     else unsure.push(t(`may be squint's own doing, because it refuses to save anything: ${title}`, `可能是 squint 拦住保存请求造成的，没算进去：${title}`));
   }

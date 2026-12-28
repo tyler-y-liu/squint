@@ -39,7 +39,8 @@ export type SiteRun = {
 };
 
 const HELP = `squint run <name>=<url> [--steps 30] [--out runs/latest] [options]
-squint recheck <out>/<name>.json [<name>=<url>] [--only-old] [options]   repeat an earlier run and say what is fixed, still there and new
+squint recheck <out>/<name>.json [<name>=<url>] [--only-old] [options]   repeat an earlier run and say what is fixed, still there and new,
+                       in the language of that run
   --steps   how many actions to take while walking the site
   --sizes   inspect only these besides the ordinary phone, for example tiny,land (all: ${NAMES.join(", ")})
   --also    inspect these too: ${EXTRA_NAMES.join(", ")}
@@ -74,6 +75,7 @@ output.locale = values.locale ?? LOCALE[output.lang];
 const RANK = ["blocks", "ugly", "minor"], worst = values["fail-on"];
 if (worst !== undefined && !RANK.includes(worst)) stop(`--fail-on takes ${RANK.join(", ")}`);
 if (values["only-old"] && command !== "recheck") stop("--only-old goes with recheck");
+if (command === "recheck" && process.argv.some((a) => /^--lang(=|$)/.test(a))) stop("a recheck is written in the language of the earlier run; leave out --lang");
 if (values["max-usd"] !== undefined) {
   budget.usd = Number(values["max-usd"]);
   if (!(budget.usd > 0)) stop("--max-usd takes a number of dollars");
@@ -155,6 +157,8 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
   let safari: Browser | undefined;
   const browserFor = (s: Size) => (s.webkit ? safari! : browser);
   try {
+    // Not installed? Found out before the walk is paid for.
+    if ([...(sizes ?? []), ...also].includes("safari")) safari = await launchWebkit();
     const walk: Walk = values.walk
       ? saved(values.walk, site, url)
       : await explore(browser, site, url, steps, dir);
@@ -168,14 +172,16 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
     const again = sizes ?? (values["only-old"] ? [...hit] : old?.sizes)?.map((s) => s.replace(/-w$/, ""));
     const { ref, targets, left } = plan(walk.sideways, again, also);
     r.sizes = targets.map((s) => s.name);
-    // Before anything is spent on looking.
-    if (targets.some((s) => s.webkit)) safari = await launchWebkit();
+    if (targets.some((s) => s.webkit)) safari ??= await launchWebkit();
     if (left.length && sizes) gap(t(`sizes left out by --sizes: ${left.join(", ")}`, `用 --sizes 跳过的尺寸：${left.join("、")}`));
     if (walk.sideways) gap(t("the site asks to be held sideways, so only sideways sizes were looked at", "一打开就要求横着用，所以只看横屏尺寸"));
     const replays = await pool([ref, ...targets], 3, async (size) => ({ size, ...(await replay(browserFor(size), walk, size, dir, size === ref)) }),
       (s, e) => { complete = false; gap(t(`size ${s.name} could not be walked: ${e}`, `${s.name} 尺寸没走成：${e}`)); });
     for (const p of replays) if (p.stoppedAt) gap(t(`size ${p.size.name} lost the way (${p.stoppedAt}); ${p.missed ? `screens not photographed: ${p.missed}` : "found it again later"}`, `${p.size.name} 尺寸走到一半断了（${p.stoppedAt}），${p.missed ? `有 ${p.missed} 个画面没拍` : "后来接上了"}`));
-    const { sure, unsure } = sortFaults(site, replays.map((p) => ({ size: p.size.name, faults: p.faults })), (n) => walk.stops[n]?.screen ?? "");
+    const { sure: faults, unsure } = sortFaults(site, replays.map((p) => ({ size: p.size.name, faults: p.faults })), (n) => walk.stops[n]?.screen ?? "");
+    // Nobody judges these, so the owner's list is applied here, by the address or the message.
+    const meant = (g: Finding[]) => accepted.some((a) => g.some((f) => f.about && a.includes(f.about)));
+    const sure = faults.filter((g) => !meant(g)), intended = faults.filter(meant).flat();
     unsure.forEach(gap);
     for (const p of replays) for (const o of p.ours) gap(t(`did nothing when pressed, but squint had refused to let the site save or connect, which may be why: ${o}`, `按了没反应，但 squint 之前拦过这个站的保存或连接，可能是这个原因：${o}`));
     const refs = replays.find((p) => p.size === ref)?.shots ?? [];
@@ -210,7 +216,7 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
     // If a control cannot be pressed on the reference device either, the replay broke, not the layout.
     const refBlocked = new Set(replays.find((p) => p.size === ref)?.blocked.map((b) => b.stop));
     const found = [...seen.flat(), ...(values["only-old"] ? [] : shots.flatMap((s) => droppedBelow(s, refOf(s)))), ...replays.filter((p) => p.size !== ref).flatMap((p) => p.blocked).filter((b) => !refBlocked.has(b.stop)), ...replays.flatMap((p) => p.silent)];
-    [...found, ...sure.flat()].forEach((f, i) => (f.id = `${site}-${i + 1}`));
+    [...found, ...sure.flat(), ...intended].forEach((f, i) => (f.id = `${site}-${i + 1}`));
     say(`${found.length} candidates${sure.length ? `, and ${sure.length} errors reported by the browser` : ""}`);
 
     const checked = (await pool([...Map.groupBy(found, (f) => f.size)], 3, ([name, list]) =>
@@ -219,7 +225,7 @@ async function run(site: string, url: string, out: string, before?: Before): Pro
       ([name], e) => gap(t(`size ${name} got no second look: ${e}`, `${name} 尺寸没复核成：${e}`)))).flat();
     const byId = new Map(checked.map((f) => [f.id, f]));
     const all = found.map((f) => byId.get(f.id) ?? { ...f, verdict: "unchecked" as const });
-    r.rejected = all.filter((f) => f.verdict === "not-real");
+    r.rejected = [...all.filter((f) => f.verdict === "not-real"), ...intended.map((f) => ({ ...f, verdict: "not-real" as const, reason: t("The owner says that this is on purpose.", "站主说这是故意的。") }))];
     r.unchecked = all.filter((f) => f.verdict === "unchecked");
     if (r.unchecked.length) complete = false;
     // A missing picture may have been seen by the reviewer as well as reported by the browser.

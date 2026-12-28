@@ -3,7 +3,7 @@ import { chmodSync, writeFileSync } from "node:fs";
 import { chromium, webkit, type Browser, type BrowserContext, type Page } from "playwright-core";
 import { codeFault, loadFault, sameSite, type Fault } from "./faults.ts";
 import { count as plural, output, quote, t } from "./lang.ts";
-import { locate, patiently, renamed } from "./locate.ts";
+import { locate, patiently, renamed, sizeNames } from "./locate.ts";
 import { audit, countCalls, listControls, markControl, measure, pendingImages, scrollMain } from "./page-scripts.ts";
 import type { Act, Box, Size, Tile } from "./types.ts";
 
@@ -117,6 +117,9 @@ export async function open(browser: Browser, size: Size, home: string, dpr = siz
       const sheet = new CSSStyleSheet();
       sheet.replaceSync(`*{-webkit-text-size-adjust:${percent}%!important;text-size-adjust:${percent}%!important}`);
       document.adoptedStyleSheets = [sheet];
+      // Pages that set their own list would throw this one out without a word.
+      const own = Object.getOwnPropertyDescriptor(Document.prototype, "adoptedStyleSheets")!;
+      Object.defineProperty(document, "adoptedStyleSheets", { configurable: true, get: () => own.get!.call(document), set: (list: CSSStyleSheet[]) => own.set!.call(document, [...[...list].filter((s) => s !== sheet), sheet]) });
     }, size.text);
     // Seeded randomness: the same walk has to reach the same screens at every size.
     await ctx.addInitScript(() => {
@@ -133,6 +136,7 @@ export async function open(browser: Browser, size: Size, home: string, dpr = siz
     });
     const page = await ctx.newPage();
     logs.set(page, log);
+    sizeNames.set(page, size.name);
     const busy = new Set<object>();
     const fault = (f: Fault | null) => { if (f) log.faults.push(f); };
     page.on("pageerror", (e) => fault(codeFault(e, log.refused || log.socket)));
