@@ -146,3 +146,12 @@ test("results never overwrite the saved sign-in", async () => {
   assert.equal((await squint(["run", `m=${home}`, "--auth", file, "--out", dir])).code, 2);
   assert.equal(readFileSync(file, "utf8"), "{}");
 });
+
+test("asking for help is not an error, and a mistyped option is explained without a stack trace", async () => {
+  const [help, typo] = await Promise.all([squint(["--help"]), squint(["run", `m=${home}`, "--stepz", "3"])]);
+  assert.equal(help.code, 0);
+  assert.match(help.out, /squint recheck/);
+  assert.equal(typo.code, 2);
+  assert.match(typo.out, /--stepz/);
+  assert.doesNotMatch(typo.out, /\bat .*:\d+:\d+/);
+});

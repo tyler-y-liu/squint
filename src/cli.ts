@@ -58,15 +58,18 @@ squint login <url> --auth <file>   sign in yourself in a window; the session is 
 squint report <out>     rebuild report.html from the site results in <out>
 Exit code: 0 looked at everything it photographed, 1 something was not looked at, 2 wrong usage, 3 see --fail-on.`;
 
-const { values, positionals } = parseArgs({ allowPositionals: true, options: {
+const stop = (why: string): never => { console.error(why); process.exit(2); };
+const parse = () => parseArgs({ allowPositionals: true, options: {
+  help: { type: "boolean", short: "h", default: false },
   steps: { type: "string", default: "30" }, out: { type: "string", default: "runs/latest" }, walk: { type: "string" },
   lang: { type: "string", default: "en" }, locale: { type: "string" },
   also: { type: "string" }, quick: { type: "boolean", default: false }, ignore: { type: "string" }, "fail-on": { type: "string" }, "max-usd": { type: "string" }, "only-old": { type: "boolean", default: false },
   sizes: { type: "string" }, auth: { type: "string" }, "allow-post": { type: "string", multiple: true, default: [] },
 } });
+const { values, positionals } = (() => { try { return parse(); } catch (e) { return stop(`${(e as Error).message}\nsquint --help lists the options.`); } })();
+if (values.help) { console.log(HELP); process.exit(0); }
 const [command, arg] = positionals;
 const steps = Number(values.steps), sizes = values.sizes?.split(","), also = values.also?.split(",") ?? [];
-const stop = (why: string): never => { console.error(why); process.exit(2); };
 const unknown = [...(sizes ?? []), ...also].find((s) => !NAMES.includes(s));
 if (unknown !== undefined) stop(`unknown size "${unknown}"; there are ${NAMES.join(", ")}`);
 if (values.lang !== "en" && values.lang !== "zh") { console.error(HELP); process.exit(2); }
