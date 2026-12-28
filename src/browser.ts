@@ -23,6 +23,8 @@ const view = (page: Page) => page.evaluate(() => ({ W: Math.round(visualViewport
 export async function open(browser: Browser, size: Size, home: string, dpr = size.dpr): Promise<{ ctx: BrowserContext; page: Page; settled: Settled }> {
   const ctx = await browser.newContext({
     viewport: { width: size.width, height: size.height }, deviceScaleFactor: dpr, isMobile: size.mobile, hasTouch: size.mobile, locale: output.locale,
+    // The filter below does not see what a service worker or a shared worker sends.
+    serviceWorkers: "block",
   });
   try {
     await ctx.route("**/*", (r) => {
@@ -33,6 +35,7 @@ export async function open(browser: Browser, size: Size, home: string, dpr = siz
     await ctx.routeWebSocket(/.*/, (ws) => ws.close());
     // Seeded randomness: the same walk has to reach the same screens at every size.
     await ctx.addInitScript(() => {
+      Reflect.deleteProperty(window, "SharedWorker");
       let s = 42;
       const next = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
       Math.random = next;

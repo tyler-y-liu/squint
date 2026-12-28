@@ -6,6 +6,8 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import type { SiteRun } from "../src/cli.ts";
+import { render } from "../src/report.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "squint-cli-")), stub = join(dir, "claude"), walk = join(dir, "walk.json");
 let server: Server, home = "";
@@ -25,7 +27,7 @@ process.stdin.on("data", (d) => (n += d)).on("end", () => {
   server = createServer((_, res) => res.setHeader("content-type", "text/html").end("<h1>hi</h1>"));
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   home = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
-  writeFileSync(walk, JSON.stringify({ site: "old", url: "http://127.0.0.1:9/", sideways: false, notes: [], stops: [{ screen: "home", capture: true, next: null }] }));
+  writeFileSync(walk, JSON.stringify({ site: "old", url: "http://127.0.0.1:9/", sideways: false, notes: [], stops: [{ screen: "home", capture: true, next: null }], locale: "en-US", lang: "en" }));
 });
 after(() => server.close());
 
@@ -106,6 +108,26 @@ test("a site is shown the browser language that was asked for, and a repeated wa
   server.off("request", listen);
   assert.ok(heard["/own"]!.length && heard["/own"]!.every((l) => l.startsWith("fr-FR")), heard["/own"]!.join());
   assert.ok(heard["/told"]!.length && heard["/told"]!.every((l) => l.startsWith("de-DE")), heard["/told"]!.join());
+});
+
+test("a walk saved before there was a choice still opens the site in Chinese, and its Chinese notes stay out of an English report", async () => {
+  const old = join(dir, "old.json"), heard: string[] = [];
+  const listen = (q: { url?: string; headers: Record<string, unknown> }) => { if (q.url === "/old") heard.push(String(q.headers["accept-language"])); };
+  server.on("request", listen);
+  writeFileSync(old, JSON.stringify({ site: "s", url: home, sideways: false, notes: ["有按钮没按过"], stops: [{ screen: "home", capture: true, next: null }] }));
+  const r = await run("before", "", `${home}old`, "--walk", old);
+  server.off("request", listen);
+  assert.ok(heard.length && heard.every((l) => l.startsWith("zh-HK")), heard.join());
+  assert.equal(r.json.gaps.length, 1);
+  assert.doesNotMatch(r.json.gaps[0], /\p{Script=Han}/u);
+  assert.equal(JSON.parse(readFileSync(join(r.dir, "m", "walk.json"), "utf8")).locale, "zh-HK");
+});
+
+test("sites reported in different languages each keep their own", () => {
+  const site = (name: string, lang?: "en" | "zh"): SiteRun => ({ site: name, url: home, issues: [], rejected: [], unchecked: [], gaps: ["g"], inspected: 1, photographed: 1, seconds: 1, calls: 0, listUsd: 0, sideways: false, failed: null, lang });
+  const page = render([site("a"), site("b", "en")], dir), [, a, b] = page.split("<h2>");
+  assert.match(a!, /没覆盖到的地方/);
+  assert.match(b!, /Not covered/);
 });
 
 test("an unknown report language is refused", async () => {

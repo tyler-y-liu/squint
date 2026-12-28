@@ -25,6 +25,8 @@ export type Stop = {
 export type Walk = { site: string; url: string; sideways: boolean; stops: Stop[]; notes: string[];
   /** Browser language of the walk. Buttons are found again by their text, so a repeat needs the same one. */
   locale?: string;
+  /** What the names and notes are written in. Both are missing in walks from before there was a choice: Chinese, zh-HK. */
+  lang?: "en" | "zh";
 };
 
 export type Hint = { kind: string; el: string; detail: string };

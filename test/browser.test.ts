@@ -24,7 +24,7 @@ before(async () => {
   const pages: Record<string, string> = {
     "/": `<h1>home</h1><a href="/next">next</a><a href="${away}/">out</a><a href="/redirect">sly</a><a href="${away}/" target="_blank">out tab</a><a href="/next" target="_blank">next tab</a><form method="post" action="/save"><button>Save</button></form>`,
     "/next": "<h1>next page</h1>",
-    "/writes": `<script>fetch("/w-fetch",{method:"POST"});navigator.sendBeacon("/w-beacon","x");new WebSocket(location.origin.replace("http","ws")+"/w-socket")</script>`,
+    "/writes": `<script>fetch("/w-fetch",{method:"POST"});navigator.sendBeacon("/w-beacon","x");new WebSocket(location.origin.replace("http","ws")+"/w-socket");new Worker("/w.js?worker");navigator.serviceWorker.register("/w.js?service").catch(()=>{});new SharedWorker("/w.js?shared")</script>`,
     "/panel": `<style>body{margin:0;height:100vh;overflow:hidden}</style><div style="height:100vh;overflow-y:auto">${"<p style='height:40px;margin:0'>row</p>".repeat(60)}</div>`,
     "/wide": `<body style="margin:0;height:2500px"><div style="position:absolute;left:0;top:100px;width:640px;height:10px;background:red"></div>`,
     "/slow": `<button onclick="document.body.innerHTML='<img src=/slow.png width=100 height=100>'">show</button>`,
@@ -35,6 +35,7 @@ before(async () => {
     if (q.method !== "GET") { writes.push(q.url!); return void res.end(); }
     if (q.url === "/redirect") return void res.writeHead(302, { location: away }).end();
     if (q.url === "/down") return void res.writeHead(503).end("sorry");
+    if (q.url!.startsWith("/w.js")) return void res.setHeader("content-type", "text/javascript").end(`fetch("/post-from"+location.search,{method:"POST"})`);
     if (q.url === "/slow.png") return void setTimeout(() => res.setHeader("content-type", "image/png").end(PNG), 2500);
     res.setHeader("content-type", "text/html").end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">${pages[q.url!] ?? ""}`);
   });
@@ -44,7 +45,7 @@ before(async () => {
 });
 after(async () => { await browser.close(); site.close(); other.close(); });
 
-test("no kind of write reaches a live server: post, beacon or socket", async () => {
+test("no kind of write reaches a live server: post, beacon, socket, or a post from any worker", async () => {
   const { ctx } = await open(browser, tiny, `${home}/writes`);
   await ctx.close();
   assert.deepEqual(writes, []);

@@ -52,6 +52,14 @@ if (command === "run" && arg && /^[\w-]+=https?:\/\//.test(arg) && Number.isInte
 } else if (command === "report") report(resolve(arg ?? values.out));
 else { console.error(HELP); process.exit(2); }
 
+function saved(file: string, site: string, url: string): Walk {
+  const old = JSON.parse(readFileSync(file, "utf8")) as Walk, lang = old.lang ?? "zh";
+  output.locale = values.locale ?? old.locale ?? LOCALE.zh;
+  const notes = old.notes.length && lang !== output.lang
+    ? [t(`this walk was recorded in another language; what it did not reach is in the notes of ${file}`, `这条路线是用另一种语言录的，它没走到的地方写在 ${file} 的 notes 里`)] : old.notes;
+  return { ...old, site, url, locale: output.locale, lang, notes };
+}
+
 async function run(site: string, url: string, out: string): Promise<number> {
   const t0 = Date.now(), dir = join(out, site), file = join(out, `${site}.json`);
   const seconds = () => Math.round((Date.now() - t0) / 1000);
@@ -67,9 +75,8 @@ async function run(site: string, url: string, out: string): Promise<number> {
   const browser = await launch();
   try {
     const walk: Walk = values.walk
-      ? { ...JSON.parse(readFileSync(values.walk, "utf8")), site, url }
+      ? saved(values.walk, site, url)
       : await explore(browser, site, url, steps, dir);
-    if (!values.locale && walk.locale) output.locale = walk.locale;
     writeFileSync(join(dir, "walk.json"), JSON.stringify(walk, null, 1));
     walk.notes.forEach(gap);
     r.sideways = walk.sideways;

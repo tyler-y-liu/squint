@@ -43,13 +43,15 @@ The first command saves photos and results in `runs/latest`. The second builds `
 | `--out` | `runs/latest` | Where results go |
 | `--walk` | | Repeat a saved walk (`<out>/<name>/walk.json`) instead of exploring. Use it to check a fix. |
 | `--lang` | `en` | Language of the report: `en` or `zh` |
-| `--locale` | `en-US` | Browser language the site sees. Defaults to `zh-HK` with `--lang zh`, and to the saved walk's own with `--walk`. |
+| `--locale` | `en-US` | Browser language the site sees. Defaults to `zh-HK` with `--lang zh`, and to the saved walk's own language with `--walk`. |
 
 Set `SQUINT_CLAUDE` if `claude` is somewhere unusual. The exit code is 0 when every photo was looked at and every report got its second look, 1 when something was missed, and 2 for wrong usage. Finding problems does not change it.
 
 ## What it does to your site
 
-It only reads. Every request other than GET and HEAD is refused, sockets are closed, and it does not leave the host you gave it. A site that changes data on a plain GET is not protected by this. The photos are sent to Claude, so do not point it at pages you may not share.
+It is built not to change anything. Every request other than GET and HEAD is refused, the page's WebSockets are closed, service workers and shared workers are off, and it does not leave the host you gave it. Two things still get through: a site that changes data on a plain GET, and a WebSocket opened inside a web worker. If your site does either, use a test copy.
+
+The photos are sent to Claude, so do not point it at pages you may not share.
 
 ## How accurate is it?
 

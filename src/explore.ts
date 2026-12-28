@@ -140,5 +140,5 @@ export async function explore(browser: Browser, site: string, url: string, steps
     const names = missed.slice(0, 12).map((n) => quote(n.slice(0, output.lang === "zh" ? 14 : 30))).join(t(", ", "")) + (missed.length > 12 ? "…" : "");
     notes.push(t(`${count(missed.length, "button or link", "buttons or links")} never pressed, so what they open was not looked at: ${names}`, `有 ${missed.length} 个按钮或链接没按过，后面的画面没看：${names}`));
   }
-  return { site, url, sideways, stops, notes, locale: output.locale };
+  return { site, url, sideways, stops, notes, locale: output.locale, lang: output.lang };
 }
